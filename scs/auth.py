@@ -1,0 +1,139 @@
+"""登入、角色與權限。"""
+from dataclasses import dataclass
+from datetime import timedelta
+
+from . import audit, clock
+from .config import LOCKOUT_MINUTES, MAX_LOGIN_FAILURES
+from .db import transaction
+from .errors import AuthError, PermissionDenied, ValidationError
+from .security import hash_password, verify_password
+
+STAFF_PERMS = frozenset({
+    "view", "schedule", "checkin", "leave", "notify",
+    "student_create", "student_update", "student_archive",
+    "teacher_create", "teacher_update",
+    "payment_create", "extension_request",
+    "review_sign", "report_export",
+})
+ADMIN_ONLY_PERMS = frozenset({
+    "teacher_archive", "attendance_revoke_completed", "extension_decide",
+    "user_manage", "audit_view", "settings", "unlock", "license_import",
+    "room_manage", "course_manage",
+})
+ROLE_PERMS = {"staff": STAFF_PERMS, "admin": STAFF_PERMS | ADMIN_ONLY_PERMS}
+
+
+@dataclass(frozen=True)
+class Session:
+    user_id: int
+    username: str
+    display_name: str
+    role: str
+
+    @property
+    def is_admin(self):
+        return self.role == "admin"
+
+    def can(self, perm):
+        return perm in ROLE_PERMS[self.role]
+
+
+def require(session, perm):
+    if session is None:
+        raise AuthError("請先登入")
+    if not session.can(perm):
+        raise PermissionDenied("此操作僅限最高管理員")
+
+
+def has_admin(conn):
+    return conn.execute("SELECT 1 FROM users WHERE role = 'admin'").fetchone() is not None
+
+
+def create_admin(conn, username, display_name, password, now=None):
+    """首次安裝時建立唯一的最高管理員。"""
+    if has_admin(conn):
+        raise ValidationError("最高管理員已存在，系統只允許一個最高管理員")
+    return _insert_user(conn, None, username, display_name, password, "admin", now)
+
+
+def create_staff(conn, session, username, display_name, password, now=None):
+    require(session, "user_manage")
+    return _insert_user(conn, session.user_id, username, display_name, password, "staff", now)
+
+
+def _insert_user(conn, actor_id, username, display_name, password, role, now):
+    username = username.strip()
+    if not username:
+        raise ValidationError("帳號不可空白")
+    if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
+        raise ValidationError("帳號已存在")
+    pw = hash_password(password)
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO users(username, display_name, password_hash, role, created_at) VALUES (?,?,?,?,?)",
+            (username, display_name, pw, role, clock.ts(now or clock.now())),
+        )
+        role_name = "最高管理員" if role == "admin" else "職員"
+        audit.log(conn, actor_id, "user.create", "user", cur.lastrowid,
+                  after={"username": username, "role": role},
+                  summary=f"建立{role_name}帳號：{display_name}", now=now)
+    return cur.lastrowid
+
+
+def set_user_active(conn, session, user_id, active, now=None):
+    require(session, "user_manage")
+    if user_id == session.user_id:
+        raise ValidationError("不能停用自己的帳號")
+    with transaction(conn):
+        conn.execute("UPDATE users SET is_active = ? WHERE id = ?", (int(active), user_id))
+        audit.log(conn, session.user_id, "user.activate" if active else "user.deactivate",
+                  "user", user_id, summary=None, now=now)
+
+
+def login(conn, username, password, now=None):
+    now = now or clock.now()
+    row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    if row is None or not row["is_active"]:
+        with transaction(conn):
+            audit.log(conn, None, "auth.login_failed", after={"username": username}, now=now)
+        raise AuthError("帳號或密碼錯誤")
+    if row["locked_until"] and clock.parse_ts(row["locked_until"]) > now:
+        raise AuthError(f"登入失敗次數過多，帳號鎖定至 {row['locked_until'][11:16]}")
+    with transaction(conn):
+        if not verify_password(password, row["password_hash"]):
+            failures = row["failed_logins"] + 1
+            locked = None
+            if failures >= MAX_LOGIN_FAILURES:
+                locked = clock.ts(now + timedelta(minutes=LOCKOUT_MINUTES))
+                failures = 0
+            conn.execute("UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?",
+                         (failures, locked, row["id"]))
+            audit.log(conn, row["id"], "auth.login_failed", "user", row["id"], now=now)
+            raise_later = AuthError("帳號或密碼錯誤")
+        else:
+            conn.execute("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?", (row["id"],))
+            audit.log(conn, row["id"], "auth.login", "user", row["id"], now=now)
+            raise_later = None
+    if raise_later:
+        raise raise_later
+    return Session(row["id"], row["username"], row["display_name"], row["role"])
+
+
+def logout(conn, session, now=None):
+    with transaction(conn):
+        audit.log(conn, session.user_id, "auth.logout", "user", session.user_id, now=now)
+
+
+def reauthenticate(conn, session, password):
+    """L3 高風險操作前重新輸入密碼。"""
+    row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (session.user_id,)).fetchone()
+    if row is None or not verify_password(password or "", row["password_hash"]):
+        raise AuthError("密碼錯誤，操作已取消")
+
+
+def change_password(conn, session, old_password, new_password, now=None):
+    reauthenticate(conn, session, old_password)
+    pw = hash_password(new_password)
+    with transaction(conn):
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pw, session.user_id))
+        audit.log(conn, session.user_id, "user.password_change", "user", session.user_id, now=now)

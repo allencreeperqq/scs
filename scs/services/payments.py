@@ -1,0 +1,148 @@
+"""繳費與堂數計算。
+
+規則（已與門市確認）：
+- 繳 N 期（1–6）= 4N 堂，到期日 = 繳費日 + 30N 天，到期日當天仍可上課
+- 到期日只能因「老師因素」經最高管理員核准而延長
+- completed（已完成）與 absent（缺席未請假）都扣堂；leave、cancelled 不扣
+- 同一學生有多筆繳費時，排課優先使用最早到期的那筆
+"""
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+from .. import audit, clock
+from ..config import DAYS_PER_PERIOD, LESSONS_PER_PERIOD, MAX_PERIODS
+from ..db import transaction
+from ..errors import ValidationError
+from ._base import begin, row_or_error
+from .people import course_label
+
+CONSUMING = ("completed", "absent")
+
+
+def base_valid_until(paid_on, periods):
+    return clock.parse_date(paid_on) + timedelta(days=DAYS_PER_PERIOD * periods)
+
+
+def create_payment(conn, session, enrollment_id, periods, amount=0, paid_on=None, now=None):
+    now = begin(conn, session, "payment_create", now)
+    if not isinstance(periods, int) or not 1 <= periods <= MAX_PERIODS:
+        raise ValidationError(f"期數必須是 1 到 {MAX_PERIODS} 期")
+    paid = clock.parse_date(paid_on) if paid_on else now.date()
+    en = row_or_error(conn, "SELECT e.*, s.name AS student FROM enrollments e JOIN students s "
+                      "ON s.id = e.student_id WHERE e.id = ? AND e.is_active = 1",
+                      (enrollment_id,), "找不到有效的報名資料")
+    until = base_valid_until(paid, periods)
+    total = periods * LESSONS_PER_PERIOD
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO payments(enrollment_id, paid_on, periods, lessons_total, base_valid_until, amount,"
+            " received_by, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (enrollment_id, paid.isoformat(), periods, total, until.isoformat(), amount, session.user_id,
+             clock.ts(now)))
+        audit.log(conn, session.user_id, "payment.create", "payment", cur.lastrowid,
+                  after={"periods": periods, "lessons": total, "amount": amount, "valid_until": until.isoformat()},
+                  summary=f"{en['student']} 繳費 {periods} 期（{course_label(conn, en['course_type_id'])}，"
+                          f"{total} 堂），到期日 {until.isoformat()}", now=now)
+    return cur.lastrowid
+
+
+def valid_until(conn, payment_id):
+    p = conn.execute("SELECT base_valid_until FROM payments WHERE id = ?", (payment_id,)).fetchone()
+    extra = conn.execute("SELECT COALESCE(SUM(days), 0) FROM payment_extensions "
+                         "WHERE payment_id = ? AND status = 'approved'", (payment_id,)).fetchone()[0]
+    return date.fromisoformat(p["base_valid_until"]) + timedelta(days=extra)
+
+
+@dataclass(frozen=True)
+class Balance:
+    payment_id: int
+    total: int
+    consumed: int      # 已扣堂（完成 + 缺席）
+    completed: int
+    absent: int
+    scheduled: int     # 已排定尚未發生
+    valid_until: date
+    expired: bool
+
+    @property
+    def remaining(self):
+        """剩餘堂數（未作廢）。"""
+        return 0 if self.expired else self.total - self.consumed
+
+    @property
+    def forfeited(self):
+        return self.total - self.consumed if self.expired else 0
+
+    @property
+    def unscheduled(self):
+        """還可以再排的堂數。"""
+        return max(0, self.remaining - self.scheduled)
+
+
+def balance(conn, payment_id, today):
+    p = conn.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
+    counts = dict(conn.execute("SELECT status, COUNT(*) FROM lessons WHERE payment_id = ? GROUP BY status",
+                               (payment_id,)).fetchall())
+    until = valid_until(conn, payment_id)
+    return Balance(
+        payment_id=payment_id, total=p["lessons_total"],
+        consumed=sum(counts.get(s, 0) for s in CONSUMING),
+        completed=counts.get("completed", 0), absent=counts.get("absent", 0),
+        scheduled=counts.get("scheduled", 0), valid_until=until, expired=clock.parse_date(today) > until)
+
+
+def enrollment_payments(conn, enrollment_id):
+    return [r[0] for r in conn.execute("SELECT id FROM payments WHERE enrollment_id = ? ORDER BY paid_on, id",
+                                       (enrollment_id,))]
+
+
+def student_summary(conn, student_id, today):
+    """學生卡片顯示用：所有繳費合計。"""
+    rows = conn.execute("SELECT p.id FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
+                        "WHERE e.student_id = ?", (student_id,)).fetchall()
+    bals = [balance(conn, r[0], today) for r in rows]
+    active = [b for b in bals if not b.expired]
+    return {
+        "paid_lessons": sum(b.total for b in bals),
+        "completed": sum(b.completed for b in bals),
+        "absent": sum(b.absent for b in bals),
+        "forfeited": sum(b.forfeited for b in bals),
+        "remaining": sum(b.remaining for b in bals),
+        "scheduled": sum(b.scheduled for b in active),
+        "next_expiry": min((b.valid_until for b in active if b.remaining), default=None),
+    }
+
+
+def pick_payment_for(conn, enrollment_id, lesson_date):
+    """排課時挑選要扣的繳費：仍有可排堂數、到期日不早於上課日，最早到期優先。"""
+    d = clock.parse_date(lesson_date)
+    candidates = []
+    for pid in enrollment_payments(conn, enrollment_id):
+        p = conn.execute("SELECT paid_on FROM payments WHERE id = ?", (pid,)).fetchone()
+        b = balance(conn, pid, d)
+        if date.fromisoformat(p["paid_on"]) <= d <= b.valid_until and b.unscheduled > 0:
+            candidates.append((b.valid_until, pid))
+    return min(candidates)[1] if candidates else None
+
+
+def log_expired_payments(conn, now=None):
+    """每日維護：把剛到期、有作廢堂數的繳費寫入月度摘要（每筆只寫一次）。"""
+    now = now or clock.now()
+    today = now.date()
+    rows = conn.execute("SELECT p.id, s.name, p.enrollment_id FROM payments p "
+                        "JOIN enrollments e ON e.id = p.enrollment_id JOIN students s ON s.id = e.student_id "
+                        "WHERE p.expired_logged = 0").fetchall()
+    logged = 0
+    for r in rows:
+        b = balance(conn, r["id"], today)
+        if not b.expired:
+            continue
+        with transaction(conn):
+            conn.execute("UPDATE payments SET expired_logged = 1 WHERE id = ?", (r["id"],))
+            if b.forfeited:
+                audit.log(conn, None, "payment.expired", "payment", r["id"],
+                          after={"forfeited": b.forfeited, "valid_until": b.valid_until.isoformat()},
+                          summary=f"{r['name']} 的繳費於 {b.valid_until.isoformat()} 到期，"
+                                  f"作廢 {b.forfeited} 堂", now=now)
+                logged += 1
+    return logged

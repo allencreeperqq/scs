@@ -1,0 +1,223 @@
+"""系統管理（僅最高管理員）：帳號、教室、營業時段、授權、稽核紀錄。"""
+from datetime import date
+from pathlib import Path
+
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QTabWidget, QVBoxLayout, QWidget)
+
+from scs import audit, auth, guard, license as lic
+from scs.services import admin, lessons, people
+from ui import alerts
+from ui.people_pages import FormDialog, fill, line, table
+
+
+class AdminPage(QWidget):
+    def __init__(self, conn, get_session):
+        super().__init__()
+        self.conn, self.get_session = conn, get_session
+        lay = QVBoxLayout(self)
+        h = QLabel("系統管理（最高管理員）")
+        h.setObjectName("h1")
+        lay.addWidget(h)
+        self.tabs = QTabWidget()
+        lay.addWidget(self.tabs)
+        self.tabs.addTab(self.users_tab(), "帳號")
+        self.tabs.addTab(self.rooms_tab(), "教室與時段")
+        self.tabs.addTab(self.license_tab(), "授權")
+        self.tabs.addTab(self.audit_tab(), "稽核紀錄")
+
+    # ----- 帳號 -----
+    def users_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        row = QHBoxLayout()
+        for text, fn in (("＋ 新增職員", self.add_user), ("停用／啟用選取帳號", self.toggle_user)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch()
+        v.addLayout(row)
+        self.users = table(["帳號", "名稱", "角色", "狀態", "建立時間"])
+        v.addWidget(self.users)
+        self.load_users()
+        return w
+
+    def load_users(self):
+        self.user_rows = admin.list_users(self.conn, self.get_session())
+        fill(self.users, [[u["username"], u["display_name"], "最高管理員" if u["role"] == "admin" else "職員",
+                           "啟用" if u["is_active"] else "停用", u["created_at"]] for u in self.user_rows])
+
+    def add_user(self):
+        pw = QLineEdit()
+        pw.setEchoMode(QLineEdit.Password)
+        d = FormDialog("新增職員", [("u", "帳號", line()), ("n", "名稱", line()), ("p", "初始密碼（至少 8 字）", pw)], self)
+        if d.exec() == QDialog.Accepted and alerts.run(self, auth.create_staff, self.conn, self.get_session(),
+                                                       d.text("u"), d.text("n") or d.text("u"), pw.text(),
+                                                       success="已新增職員")[0]:
+            self.load_users()
+
+    def toggle_user(self):
+        r = self.users.currentRow()
+        if not 0 <= r < len(self.user_rows):
+            return
+        u = self.user_rows[r]
+        if alerts.confirm_important(self, "變更帳號狀態", f"確定{'停用' if u['is_active'] else '啟用'}「{u['display_name']}」？"):
+            if alerts.run(self, auth.set_user_active, self.conn, self.get_session(), u["id"], not u["is_active"],
+                          success="已更新")[0]:
+                self.load_users()
+
+    # ----- 教室與時段 -----
+    def rooms_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        row = QHBoxLayout()
+        b = QPushButton("＋ 新增教室")
+        b.clicked.connect(self.add_room)
+        row.addWidget(b)
+        row.addStretch()
+        v.addLayout(row)
+        self.rooms = table(["教室", "設備標籤"])
+        v.addWidget(self.rooms)
+        self.load_rooms()
+        v.addWidget(QLabel("<b>營業時段</b>（每節 1 小時，從 30 分開始）"))
+        row2 = QHBoxLayout()
+        sl = [f"{h:02d}:30" for h in range(6, 23)]
+        self.first, self.last = QComboBox(), QComboBox()
+        self.first.addItems(sl)
+        self.last.addItems(sl)
+        cur = lessons.slots(self.conn)
+        self.first.setCurrentText(cur[0])
+        self.last.setCurrentText(cur[-1])
+        row2.addWidget(QLabel("第一節"))
+        row2.addWidget(self.first)
+        row2.addWidget(QLabel("最後一節"))
+        row2.addWidget(self.last)
+        sb = QPushButton("儲存時段")
+        sb.clicked.connect(self.save_slots)
+        row2.addWidget(sb)
+        row2.addStretch()
+        v.addLayout(row2)
+        return w
+
+    def load_rooms(self):
+        fill(self.rooms, [[r["name"], r["equipment_tags"]] for r in people.list_rooms(self.conn)])
+
+    def add_room(self):
+        d = FormDialog("新增教室", [("n", "名稱", line()),
+                                   ("t", "設備標籤（逗號分隔；有鋼琴請填 piano）", line())], self)
+        if d.exec() == QDialog.Accepted and alerts.run(self, people.create_room, self.conn, self.get_session(),
+                                                       d.text("n"), d.text("t"), success="已新增教室")[0]:
+            self.load_rooms()
+
+    def save_slots(self):
+        if alerts.confirm_important(self, "變更營業時段", f"第一節 {self.first.currentText()}、最後一節 {self.last.currentText()}"):
+            alerts.run(self, admin.set_slots, self.conn, self.get_session(), self.first.currentText(),
+                       self.last.currentText(), success="已更新時段")
+
+    # ----- 授權 -----
+    def license_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        self.lic_label = QLabel()
+        self.lic_label.setWordWrap(True)
+        v.addWidget(self.lic_label)
+        mid = QLineEdit(lic.machine_id())
+        mid.setReadOnly(True)
+        v.addWidget(QLabel("本機機器碼（提供給開發端以簽發綁定本機的授權）："))
+        v.addWidget(mid)
+        row = QHBoxLayout()
+        b = QPushButton("匯入授權檔…")
+        b.setProperty("kind", "primary")
+        b.clicked.connect(self.import_license)
+        row.addWidget(b)
+        c = QPushButton("立即檢查撤銷清單")
+        c.clicked.connect(self.check_crl)
+        row.addWidget(c)
+        d = QPushButton("匯入撤銷清單檔（離線）…")
+        d.clicked.connect(self.import_crl)
+        row.addWidget(d)
+        row.addStretch()
+        v.addLayout(row)
+        self.crl_label = QLabel()
+        self.crl_label.setWordWrap(True)
+        self.crl_label.setObjectName("muted")
+        v.addWidget(self.crl_label)
+        note = QLabel("授權由開發端簽發，並可由開發端撤銷。系統每天會從固定網址「只下載」一次開發端簽章的撤銷清單，"
+                      "不會上傳任何資料。授權到期或被撤銷後系統進入唯讀模式：資料仍可檢視與匯出，但不能新增或修改。")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        v.addStretch()
+        self.load_license()
+        return w
+
+    def load_license(self):
+        st = guard.status(self.conn)
+        p = st.license.payload or {}
+        warn = st.license.warning(date.today())
+        self.lic_label.setText(f"<b>{st.license.message}</b><br/>客戶：{p.get('customer', '—')}　"
+                               f"授權編號：{p.get('license_id', '—')}　到期日：{st.license.expiry_text}"
+                               + (f"<br/><span style='color:#d9822b'>{warn}</span>" if warn else ""))
+        r = lic.revocation_status(self.conn)
+        self.crl_label.setText(
+            f"撤銷清單網址：{r['url'] or '（未設定，不做線上撤銷檢查）'}<br/>"
+            f"目前清單時間：{r['list_issued_at'] or '—'}　最後成功下載：{r['last_success'] or '—'}"
+            + (f"<br/>最後一次失敗：{r['last_error']}（{r['last_attempt']}）" if r["last_error"] else ""))
+
+    def import_license(self):
+        path, _ = QFileDialog.getOpenFileName(self, "選擇授權檔", str(Path.home()), "授權檔 (*.txt *.lic);;所有檔案 (*)")
+        if path and alerts.run(self, lic.import_license, self.conn, self.get_session(),
+                               Path(path).read_text(encoding="utf-8"), success="授權已匯入")[0]:
+            self.load_license()
+
+    def check_crl(self):
+        f = self.window().fetcher if hasattr(self.window(), "fetcher") else None
+        if f is None or not f.url:
+            alerts.error(self, "沒有設定撤銷清單網址")
+            return
+        f.updated.connect(self._crl_done)
+        f.fetch_now()
+
+    def _crl_done(self, _changed, msg):
+        self.window().fetcher.updated.disconnect(self._crl_done)
+        alerts.info(self, msg)
+        self.load_license()
+
+    def import_crl(self):
+        path, _ = QFileDialog.getOpenFileName(self, "選擇撤銷清單檔", str(Path.home()), "撤銷清單 (*.txt);;所有檔案 (*)")
+        if not path or not alerts.confirm(self, "匯入撤銷清單", "匯入開發端提供的撤銷清單檔？"):
+            return
+        from scs.auth import require
+        if alerts.run(self, require, self.get_session(), "license_import")[0]:
+            _, msg = lic.apply_revocation_list(self.conn, Path(path).read_text(encoding="utf-8"))
+            alerts.info(self, msg)
+            self.load_license()
+
+    # ----- 稽核 -----
+    def audit_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        row = QHBoxLayout()
+        b = QPushButton("重新整理")
+        b.clicked.connect(self.load_audit)
+        c = QPushButton("檢查紀錄是否被竄改")
+        c.clicked.connect(self.verify)
+        row.addWidget(b)
+        row.addWidget(c)
+        row.addStretch()
+        v.addLayout(row)
+        self.audit = table(["時間", "操作者", "動作", "對象", "摘要"])
+        v.addWidget(self.audit)
+        self.load_audit()
+        return w
+
+    def load_audit(self):
+        rows = admin.recent_audit(self.conn, self.get_session())
+        fill(self.audit, [[r["ts"], r["by_name"] or "系統", r["action"],
+                           f"{r['entity'] or ''} {r['entity_id'] or ''}", r["summary"] or ""] for r in rows])
+
+    def verify(self):
+        bad = audit.verify_chain(self.conn)
+        if bad is None:
+            alerts.info(self, "稽核紀錄完整，未被竄改")
+        else:
+            alerts.error(self, f"第 {bad} 筆之後的稽核紀錄已被竄改！", "稽核紀錄異常")

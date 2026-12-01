@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""開發端專用授權工具 —— 不可交付給門市。
+
+私鑰與「已簽發授權登記簿」都放在開發端電腦的 ~/.scs/（可用 --home 指定）：
+  ~/.scs/developer_private.key   簽章私鑰（遺失就無法再簽發或撤銷，請備份）
+  ~/.scs/registry.json           簽發過的授權與撤銷狀態
+
+常用流程：
+  1. 第一次：產生金鑰、設定撤銷清單網址（之後打包的程式會內建這兩個值）
+       python tools/license_tool.py genkey
+       python tools/license_tool.py set-url https://<你的帳號>.github.io/scs/revocation.txt
+  2. 簽發授權（門市在「系統管理 → 授權」可看到本機機器碼）。預設不限期，只有你撤銷才會失效
+       python tools/license_tool.py issue --customer 某某音樂教室 --machine <機器碼>
+     （需要試用期等有期限的授權時，加上 --months 3 或 --expires 2027-06-30）
+  3. 查看已簽發的授權
+       python tools/license_tool.py list
+  4. 停止某門市的授權（撤銷）→ 產生新的撤銷清單 → 上傳到上面的網址
+       python tools/license_tool.py revoke <授權編號> --reason 合約終止
+       python tools/license_tool.py publish-crl --out revocation.txt
+     門市程式每天下載一次，下載到新清單後該門市即進入唯讀模式。
+  5. 恢復授權：unrevoke <授權編號>，再 publish-crl 上傳一次。
+"""
+import argparse
+import base64
+import json
+import secrets
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+
+KEY_MODULE = Path(__file__).resolve().parent.parent / "scs" / "license_key.py"
+DEFAULT_HOME = Path.home() / ".scs"
+
+
+# ---------- 基本工具 ----------
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+def sign(private_key, payload):
+    body = b64u(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode())
+    return body + "." + b64u(private_key.sign(body.encode()))
+
+
+def public_b64(private_key):
+    raw = private_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return base64.b64encode(raw).decode()
+
+
+def load_key(path):
+    return serialization.load_pem_private_key(Path(path).expanduser().read_bytes(), password=None)
+
+
+def read_key_module():
+    ns = {}
+    if KEY_MODULE.exists():
+        exec(KEY_MODULE.read_text(encoding="utf-8"), ns)
+    return ns.get("PUBLIC_KEY_B64", ""), ns.get("REVOCATION_URL", "")
+
+
+def write_key_module(public_key_b64, url, path=KEY_MODULE):
+    path.write_text(
+        '"""開發端公鑰（Ed25519，base64）與撤銷清單網址。由 tools/license_tool.py 寫入，門市端不可修改。\n\n'
+        'PUBLIC_KEY_B64 空字串：尚未設定 → 系統視為「無有效授權」並進入唯讀模式。\n'
+        'REVOCATION_URL 空字串：不做線上撤銷檢查（只靠授權到期）。\n"""\n'
+        f'PUBLIC_KEY_B64 = "{public_key_b64}"\n'
+        f'REVOCATION_URL = "{url}"\n', encoding="utf-8")
+
+
+# ---------- 登記簿 ----------
+
+class Registry:
+    def __init__(self, path):
+        self.path = Path(path).expanduser()
+        self.data = (json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists()
+                     else {"licenses": []})
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @property
+    def licenses(self):
+        return self.data["licenses"]
+
+    def find(self, license_id):
+        for lic in self.licenses:
+            if lic["license_id"] == license_id:
+                return lic
+        raise SystemExit(f"找不到授權編號 {license_id}（用 list 查看）")
+
+
+def issue_license(key, registry, customer, expires_on=None, machine="*", now=None):
+    """expires_on=None 表示不限期，直到開發端撤銷。"""
+    now = now or datetime.now()
+    if expires_on is not None:
+        date.fromisoformat(expires_on)
+    payload = {"type": "license", "license_id": "L-" + secrets.token_hex(6), "customer": customer,
+               "machine": machine, "issued_at": now.date().isoformat(), "expires_on": expires_on,
+               "features": ["all"]}
+    registry.licenses.append({**payload, "revoked": False, "revoked_at": None, "reason": None})
+    registry.save()
+    return sign(key, payload), payload
+
+
+def set_revoked(registry, license_id, revoked, reason=None, now=None):
+    lic = registry.find(license_id)
+    lic["revoked"] = revoked
+    lic["revoked_at"] = (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S") if revoked else None
+    lic["reason"] = reason if revoked else None
+    registry.save()
+    return lic
+
+
+def build_crl(key, registry, now=None):
+    payload = {"type": "revocation_list",
+               "issued_at": (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S"),
+               "revoked": sorted(l["license_id"] for l in registry.licenses if l["revoked"])}
+    return sign(key, payload), payload
+
+
+# ---------- 指令 ----------
+
+def paths(a):
+    home = Path(a.home).expanduser()
+    return home / "developer_private.key", home / "registry.json"
+
+
+def cmd_genkey(a):
+    key_path, _ = paths(a)
+    if key_path.exists():
+        sys.exit(f"{key_path} 已存在，為避免覆蓋私鑰而停止")
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    key = Ed25519PrivateKey.generate()
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    key_path.chmod(0o600)
+    write_key_module(public_b64(key), read_key_module()[1])
+    print(f"私鑰：{key_path}（請備份到安全的地方）\n公鑰已寫入：{KEY_MODULE}")
+
+
+def cmd_set_url(a):
+    if a.url and not a.url.startswith("https://"):
+        sys.exit("網址必須是 https://")
+    pub, _ = read_key_module()
+    write_key_module(pub, a.url)
+    print(f"撤銷清單網址已寫入 {KEY_MODULE}：{a.url or '（停用線上撤銷）'}\n之後打包的程式才會使用新網址。")
+
+
+def cmd_issue(a):
+    key_path, reg_path = paths(a)
+    expires = a.expires or ((date.today() + timedelta(days=round(a.months * 30.4))).isoformat() if a.months
+                            else None)
+    blob, payload = issue_license(load_key(key_path), Registry(reg_path), a.customer, expires, a.machine)
+    Path(a.out).write_text(blob + "\n", encoding="utf-8")
+    print(f"已簽發 {payload['license_id']}：{payload['customer']}，到期日 {expires or '不限期（直到撤銷）'}，"
+          f"機器 {payload['machine']}\n授權檔：{a.out}（交給門市，在「系統管理 → 授權」匯入）")
+
+
+def cmd_list(a):
+    _, reg_path = paths(a)
+    reg = Registry(reg_path)
+    if not reg.licenses:
+        print("尚未簽發任何授權")
+    today = date.today().isoformat()
+    for l in reg.licenses:
+        state = ("已撤銷" if l["revoked"] else "已過期" if l["expires_on"] and l["expires_on"] < today else "有效")
+        print(f"{l['license_id']}  {state:<4}  {l['customer']}  到期 {l['expires_on'] or '不限期'}  機器 {l['machine']}"
+              + (f"  撤銷原因：{l['reason']}" if l["revoked"] else ""))
+
+
+def cmd_revoke(a, revoked=True):
+    _, reg_path = paths(a)
+    lic = set_revoked(Registry(reg_path), a.license_id, revoked, getattr(a, "reason", None))
+    print(f"{lic['license_id']}（{lic['customer']}）已{'撤銷' if revoked else '恢復'}。\n"
+          "請執行 publish-crl 產生新的撤銷清單並上傳，門市下次下載後生效。")
+
+
+def cmd_publish_crl(a):
+    key_path, reg_path = paths(a)
+    blob, payload = build_crl(load_key(key_path), Registry(reg_path))
+    Path(a.out).write_text(blob + "\n", encoding="utf-8")
+    _, url = read_key_module()
+    print(f"撤銷清單：{a.out}（撤銷 {len(payload['revoked'])} 筆，時間 {payload['issued_at']}）\n"
+          f"請上傳到：{url or '（尚未設定網址，請先執行 set-url）'}")
+
+
+def cmd_machine(_):
+    from scs.license import machine_id
+    print(machine_id())
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--home", default=str(DEFAULT_HOME), help="私鑰與登記簿所在資料夾（預設 ~/.scs）")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("genkey", help="產生金鑰").set_defaults(f=cmd_genkey)
+    u = sub.add_parser("set-url", help="設定撤銷清單網址（https）")
+    u.add_argument("url")
+    u.set_defaults(f=cmd_set_url)
+    i = sub.add_parser("issue", help="簽發授權")
+    i.add_argument("--customer", required=True)
+    g = i.add_mutually_exclusive_group()
+    g.add_argument("--expires", help="到期日 YYYY-MM-DD")
+    g.add_argument("--months", type=int, help="有效月數（不填 = 不限期，直到撤銷）")
+    i.add_argument("--machine", default="*", help="門市機器碼；* 表示不綁定")
+    i.add_argument("--out", default="license.txt")
+    i.set_defaults(f=cmd_issue)
+    sub.add_parser("list", help="列出已簽發授權").set_defaults(f=cmd_list)
+    r = sub.add_parser("revoke", help="撤銷授權")
+    r.add_argument("license_id")
+    r.add_argument("--reason", default="")
+    r.set_defaults(f=cmd_revoke)
+    ur = sub.add_parser("unrevoke", help="恢復授權")
+    ur.add_argument("license_id")
+    ur.set_defaults(f=lambda a: cmd_revoke(a, False))
+    c = sub.add_parser("publish-crl", help="產生撤銷清單")
+    c.add_argument("--out", default="revocation.txt")
+    c.set_defaults(f=cmd_publish_crl)
+    sub.add_parser("machine", help="顯示本機機器碼").set_defaults(f=cmd_machine)
+    a = p.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

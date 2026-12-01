@@ -1,0 +1,285 @@
+"""排課、調課、取消，以及異動後的「已通知」確認清單。"""
+from datetime import datetime, time, timedelta
+
+from .. import audit, clock
+from ..config import DEFAULT_FIRST_SLOT, DEFAULT_LAST_SLOT, LESSON_MINUTES, SLOT_MINUTE
+from ..db import get_setting, transaction
+from ..errors import ConflictError, ValidationError
+from . import payments
+from ._base import begin, need, row_or_error
+from .people import course_label
+
+OCCUPYING = ("scheduled", "completed", "absent")   # 會占用老師／學生／教室時段的狀態
+STATUS_LABELS = {"scheduled": "已排定", "completed": "已完成", "absent": "缺席（扣堂）",
+                 "leave": "請假", "cancelled": "已取消"}
+
+
+# ---------- 時段 ----------
+
+def slots(conn):
+    """所有可排的開始時間，例如 ['09:30', '10:30', ...]。"""
+    first = get_setting(conn, "first_slot", DEFAULT_FIRST_SLOT)
+    last = get_setting(conn, "last_slot", DEFAULT_LAST_SLOT)
+    t = datetime.strptime(first, "%H:%M")
+    end = datetime.strptime(last, "%H:%M")
+    out = []
+    while t <= end:
+        out.append(t.strftime("%H:%M"))
+        t += timedelta(minutes=LESSON_MINUTES)
+    return out
+
+
+def slot_end(start_time):
+    return (datetime.strptime(start_time, "%H:%M") + timedelta(minutes=LESSON_MINUTES)).strftime("%H:%M")
+
+
+def lesson_start(lesson):
+    return datetime.combine(clock.parse_date(lesson["lesson_date"]),
+                            time.fromisoformat(lesson["start_time"]))
+
+
+def _check_slot(conn, start_time):
+    try:
+        t = datetime.strptime(start_time, "%H:%M")
+    except (TypeError, ValueError):
+        raise ValidationError("時間格式錯誤，應為 HH:MM")
+    if t.minute != SLOT_MINUTE or start_time not in slots(conn):
+        raise ValidationError(f"{start_time} 不是可排課的時段（每節從 30 分開始）：{'、'.join(slots(conn))}")
+
+
+# ---------- 衝突檢查 ----------
+
+def find_conflicts(conn, enrollment_id, lesson_date, start_time, room_id, teacher_id=None,
+                   ignore_lesson_id=None):
+    """回傳衝突原因清單（空清單表示可以排）。"""
+    reasons = []
+    en = conn.execute("SELECT e.*, s.name AS student, s.archived_at AS s_arch FROM enrollments e "
+                      "JOIN students s ON s.id = e.student_id WHERE e.id = ?", (enrollment_id,)).fetchone()
+    if en is None or not en["is_active"] or en["s_arch"]:
+        return ["學生或報名資料已失效"]
+    teacher_id = teacher_id or en["teacher_id"]
+    d = clock.parse_date(lesson_date).isoformat()
+    ignore = ignore_lesson_id or -1
+    occ = ",".join(f"'{s}'" for s in OCCUPYING)
+
+    t = conn.execute("SELECT name, archived_at FROM teachers WHERE id = ?", (teacher_id,)).fetchone()
+    if t is None or t["archived_at"]:
+        reasons.append("老師資料已失效")
+    elif not conn.execute("SELECT 1 FROM teacher_courses WHERE teacher_id = ? AND course_type_id = ?",
+                          (teacher_id, en["course_type_id"])).fetchone():
+        reasons.append(f"{t['name']} 沒有教授 {course_label(conn, en['course_type_id'])}")
+    elif conn.execute(f"SELECT 1 FROM lessons WHERE teacher_id = ? AND lesson_date = ? AND start_time = ? "
+                      f"AND status IN ({occ}) AND id != ?", (teacher_id, d, start_time, ignore)).fetchone():
+        reasons.append(f"{t['name']} 在 {d} {start_time} 已有其他課")
+
+    if conn.execute(f"SELECT 1 FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "
+                    f"WHERE e.student_id = ? AND l.lesson_date = ? AND l.start_time = ? AND l.status IN ({occ}) "
+                    f"AND l.id != ?", (en["student_id"], d, start_time, ignore)).fetchone():
+        reasons.append(f"{en['student']} 在 {d} {start_time} 已有其他課")
+
+    reasons += _room_reasons(conn, en["course_type_id"], room_id, d, start_time, ignore)
+    return reasons
+
+
+def _room_reasons(conn, course_type_id, room_id, d, start_time, ignore=-1):
+    room = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
+    if room is None or not room["is_active"]:
+        return ["教室不存在或已停用"]
+    out = []
+    need_tag = conn.execute("SELECT i.required_tag FROM course_types c JOIN instruments i "
+                            "ON i.id = c.instrument_id WHERE c.id = ?", (course_type_id,)).fetchone()[0]
+    tags = {x.strip() for x in room["equipment_tags"].split(",") if x.strip()}
+    if need_tag and need_tag not in tags:
+        out.append(f"教室 {room['name']} 沒有 {course_label(conn, course_type_id)} 需要的設備")
+    occ = ",".join(f"'{s}'" for s in OCCUPYING)
+    if conn.execute(f"SELECT 1 FROM lessons WHERE room_id = ? AND lesson_date = ? AND start_time = ? "
+                    f"AND status IN ({occ}) AND id != ?", (room_id, d, start_time, ignore)).fetchone():
+        out.append(f"教室 {room['name']} 在 {d} {start_time} 已被使用")
+    return out
+
+
+def unavailable_room_reasons(conn, enrollment_id, lesson_date, start_time, ignore_lesson_id=None):
+    """每間「不能用」的教室及原因，給排課畫面解釋為什麼沒有教室可選。"""
+    ct = conn.execute("SELECT course_type_id FROM enrollments WHERE id = ?", (enrollment_id,)).fetchone()[0]
+    d = clock.parse_date(lesson_date).isoformat()
+    out = []
+    for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY name"):
+        reasons = _room_reasons(conn, ct, r["id"], d, start_time, ignore_lesson_id or -1)
+        if reasons:
+            out += reasons
+    return out
+
+
+def room_count(conn):
+    return conn.execute("SELECT COUNT(*) FROM rooms WHERE is_active = 1").fetchone()[0]
+
+
+def available_rooms(conn, enrollment_id, lesson_date, start_time, ignore_lesson_id=None):
+    """建議可用教室：設備符合且該時段空著。"""
+    ct = conn.execute("SELECT course_type_id FROM enrollments WHERE id = ?", (enrollment_id,)).fetchone()[0]
+    d = clock.parse_date(lesson_date).isoformat()
+    return [r for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY name")
+            if not _room_reasons(conn, ct, r["id"], d, start_time, ignore_lesson_id or -1)]
+
+
+# ---------- 排課 ----------
+
+def schedule_lesson(conn, session, enrollment_id, lesson_date, start_time, room_id, teacher_id=None,
+                    makeup_of=None, now=None):
+    now = begin(conn, session, "schedule", now)
+    _check_slot(conn, start_time)
+    d = clock.parse_date(lesson_date)
+    en = row_or_error(conn, "SELECT * FROM enrollments WHERE id = ?", (enrollment_id,), "找不到報名資料")
+    teacher_id = teacher_id or en["teacher_id"]
+
+    reasons = find_conflicts(conn, enrollment_id, d, start_time, room_id, teacher_id)
+    if makeup_of:
+        orig = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (makeup_of,), "找不到原課堂")
+        if orig["status"] != "leave" or orig["enrollment_id"] != enrollment_id:
+            raise ValidationError("只有已請假的課堂可以安排調課")
+        if conn.execute("SELECT 1 FROM lessons WHERE makeup_of = ? AND status != 'cancelled'",
+                        (makeup_of,)).fetchone():
+            raise ValidationError("這堂課已經安排過調課")
+        payment_id = orig["payment_id"]
+        b = payments.balance(conn, payment_id, d)
+        if d > b.valid_until:
+            reasons.append(f"調課日期超過該筆繳費的到期日 {b.valid_until.isoformat()}（請假不延長期限）")
+        elif b.unscheduled <= 0:
+            reasons.append("該筆繳費已沒有可排的堂數")
+    else:
+        payment_id = payments.pick_payment_for(conn, enrollment_id, d)
+        if payment_id is None:
+            reasons.append("沒有可用的堂數：未繳費、堂數已排滿，或上課日超過到期日")
+    if reasons:
+        raise ConflictError(reasons)
+
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO lessons(enrollment_id, payment_id, teacher_id, room_id, lesson_date, start_time,"
+            " makeup_of, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (enrollment_id, payment_id, teacher_id, room_id, d.isoformat(), start_time, makeup_of,
+             session.user_id, clock.ts(now)))
+        audit.log(conn, session.user_id, "lesson.create", "lesson", cur.lastrowid,
+                  after={"date": d.isoformat(), "time": start_time, "room": room_id, "teacher": teacher_id,
+                         "makeup_of": makeup_of}, now=now)
+        if makeup_of:
+            _notify_both(conn, cur.lastrowid, "調課", now)
+    return cur.lastrowid
+
+
+def schedule_weekly(conn, session, enrollment_id, first_date, start_time, room_id, count, now=None):
+    """固定每週同時段批次排課；遇衝突整批不排並回報原因。"""
+    d0 = clock.parse_date(first_date)
+    problems = []
+    for i in range(count):
+        d = d0 + timedelta(weeks=i)
+        r = find_conflicts(conn, enrollment_id, d, start_time, room_id)
+        problems += [f"{d.isoformat()}：{x}" for x in r]
+    if problems:
+        raise ConflictError(problems)
+    return [schedule_lesson(conn, session, enrollment_id, d0 + timedelta(weeks=i), start_time, room_id, now=now)
+            for i in range(count)]
+
+
+def reschedule_lesson(conn, session, lesson_id, lesson_date=None, start_time=None, room_id=None,
+                      teacher_id=None, now=None):
+    now = begin(conn, session, "schedule", now)
+    les = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (lesson_id,), "找不到課堂")
+    if les["status"] != "scheduled":
+        raise ValidationError(f"課堂狀態為「{STATUS_LABELS[les['status']]}」，不能調整")
+    if conn.execute("SELECT 1 FROM attendance WHERE lesson_id = ? AND revoked_at IS NULL", (lesson_id,)).fetchone():
+        raise ValidationError("已有人簽到的課堂不能調整")
+    new = {"lesson_date": clock.parse_date(lesson_date or les["lesson_date"]).isoformat(),
+           "start_time": start_time or les["start_time"], "room_id": room_id or les["room_id"],
+           "teacher_id": teacher_id or les["teacher_id"]}
+    _check_slot(conn, new["start_time"])
+    reasons = find_conflicts(conn, les["enrollment_id"], new["lesson_date"], new["start_time"], new["room_id"],
+                             new["teacher_id"], ignore_lesson_id=lesson_id)
+    until = payments.valid_until(conn, les["payment_id"])
+    if clock.parse_date(new["lesson_date"]) > until:
+        reasons.append(f"新日期超過該筆繳費的到期日 {until.isoformat()}")
+    if reasons:
+        raise ConflictError(reasons)
+    with transaction(conn):
+        conn.execute("UPDATE lessons SET lesson_date = ?, start_time = ?, room_id = ?, teacher_id = ? WHERE id = ?",
+                     (new["lesson_date"], new["start_time"], new["room_id"], new["teacher_id"], lesson_id))
+        audit.log(conn, session.user_id, "lesson.reschedule", "lesson", lesson_id,
+                  before={k: les[k] for k in new}, after=new, now=now)
+        _notify_both(conn, lesson_id, "課堂異動", now)
+
+
+def cancel_lesson(conn, session, lesson_id, reason, now=None):
+    now = begin(conn, session, "schedule", now)
+    reason = need(reason, "請填寫取消原因")
+    les = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (lesson_id,), "找不到課堂")
+    if les["status"] != "scheduled":
+        raise ValidationError(f"課堂狀態為「{STATUS_LABELS[les['status']]}」，不能取消")
+    if conn.execute("SELECT 1 FROM attendance WHERE lesson_id = ? AND revoked_at IS NULL", (lesson_id,)).fetchone():
+        raise ValidationError("已有人簽到的課堂不能取消")
+    with transaction(conn):
+        conn.execute("UPDATE lessons SET status = 'cancelled', status_note = ? WHERE id = ?", (reason, lesson_id))
+        audit.log(conn, session.user_id, "lesson.cancel", "lesson", lesson_id, after={"reason": reason}, now=now)
+        _notify_both(conn, lesson_id, "課堂取消", now)
+
+
+# ---------- 查詢（日曆用） ----------
+
+def lessons_between(conn, start_date, end_date, teacher_id=None, room_id=None, student_id=None,
+                    instrument_id=None, course_type_id=None, include_cancelled=False):
+    sql = ("SELECT l.*, s.name AS student, s.id AS student_id, t.name AS teacher, r.name AS room, "
+           "e.course_type_id, c.instrument_id, i.name AS instrument, c.level, "
+           "(SELECT COUNT(*) FROM attendance a WHERE a.lesson_id = l.id AND a.party = 'student' "
+           " AND a.revoked_at IS NULL) AS student_in, "
+           "(SELECT COUNT(*) FROM attendance a WHERE a.lesson_id = l.id AND a.party = 'teacher' "
+           " AND a.revoked_at IS NULL) AS teacher_in "
+           "FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id JOIN students s ON s.id = e.student_id "
+           "JOIN teachers t ON t.id = l.teacher_id JOIN rooms r ON r.id = l.room_id "
+           "JOIN course_types c ON c.id = e.course_type_id JOIN instruments i ON i.id = c.instrument_id "
+           "WHERE l.lesson_date BETWEEN ? AND ?")
+    params = [clock.parse_date(start_date).isoformat(), clock.parse_date(end_date).isoformat()]
+    for col, val in (("l.teacher_id", teacher_id), ("l.room_id", room_id), ("s.id", student_id),
+                     ("c.instrument_id", instrument_id), ("e.course_type_id", course_type_id)):
+        if val is not None:
+            sql += f" AND {col} = ?"
+            params.append(val)
+    if not include_cancelled:
+        sql += " AND l.status != 'cancelled'"
+    return conn.execute(sql + " ORDER BY l.lesson_date, l.start_time, r.name", params).fetchall()
+
+
+# ---------- 通知確認清單 ----------
+
+def _notify_both(conn, lesson_id, kind, now):
+    les = conn.execute("SELECT l.*, s.name AS student, t.name AS teacher, r.name AS room FROM lessons l "
+                       "JOIN enrollments e ON e.id = l.enrollment_id JOIN students s ON s.id = e.student_id "
+                       "JOIN teachers t ON t.id = l.teacher_id JOIN rooms r ON r.id = l.room_id WHERE l.id = ?",
+                       (lesson_id,)).fetchone()
+    when = f"{les['lesson_date']} {les['start_time']}–{slot_end(les['start_time'])}"
+    if les["status"] == "cancelled":
+        detail = f"原定 {when} 的課程已取消"
+    elif les["status"] == "leave":
+        detail = f"{when} 的課程已登記請假，請記得在期限內安排調課"
+    else:
+        detail = f"課程時間為 {when}，教室 {les['room']}"
+    for target, name in (("student", les["student"]), ("teacher", les["teacher"])):
+        msg = f"【{kind}通知】{name} 您好，{les['student']}（授課：{les['teacher']}）{detail}。"
+        conn.execute("INSERT INTO notifications(lesson_id, target, message, created_at) VALUES (?,?,?,?)",
+                     (lesson_id, target, msg, clock.ts(now)))
+
+
+def pending_notifications(conn):
+    return conn.execute(
+        "SELECT n.*, s.name AS student, s.phone AS student_phone, t.name AS teacher, t.phone AS teacher_phone "
+        "FROM notifications n JOIN lessons l ON l.id = n.lesson_id JOIN enrollments e ON e.id = l.enrollment_id "
+        "JOIN students s ON s.id = e.student_id JOIN teachers t ON t.id = l.teacher_id "
+        "WHERE n.notified_at IS NULL ORDER BY n.id").fetchall()
+
+
+def mark_notified(conn, session, notification_id, now=None):
+    now = begin(conn, session, "notify", now)
+    with transaction(conn):
+        n = conn.execute("UPDATE notifications SET notified_at = ?, notified_by = ? "
+                         "WHERE id = ? AND notified_at IS NULL", (clock.ts(now), session.user_id, notification_id))
+        if n.rowcount == 0:
+            raise ValidationError("此通知不存在或已確認")
+        audit.log(conn, session.user_id, "notification.done", "notification", notification_id, now=now)

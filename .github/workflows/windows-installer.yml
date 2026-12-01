@@ -1,0 +1,52 @@
+# 在 GitHub 的 Windows 電腦上產生安裝檔。
+# ・每次推送 v 開頭的標籤（例如 v0.1.0）：自動建置，並發布到 Releases 頁面供下載
+# ・Actions 頁面按「Run workflow」：只建置，安裝檔在該次執行的 Artifacts 裡
+name: Windows 安裝檔
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 發布 Release 需要
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: 安裝 Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: 測試並打包
+        shell: pwsh
+        run: ./packaging/build_windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SCS-Setup
+          path: |
+            dist/SCS-Setup-*.exe
+            dist/SCS-Setup-*.exe.sha256
+
+      - name: 發布到 Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/SCS-Setup-*.exe
+            dist/SCS-Setup-*.exe.sha256
+          body: |
+            下載 `SCS-Setup-*.exe` 後直接執行安裝（不需要系統管理員權限）。
+            Windows 若顯示「Windows 已保護您的電腦」，按「其他資訊 → 仍要執行」。
+            資料庫位於 `%LOCALAPPDATA%\SCS\scs.db`，升級或解除安裝都不會刪除資料。

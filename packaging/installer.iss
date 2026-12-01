@@ -1,0 +1,53 @@
+﻿; Inno Setup 安裝檔設定：把 PyInstaller 產生的 dist\SCS\ 包成 SCS-Setup-<版本>.exe
+;   ISCC.exe /DAppVersion=0.1.0 packaging\installer.iss
+;
+; ・安裝到使用者自己的資料夾（%LOCALAPPDATA%\Programs\SCS），不需要系統管理員權限
+; ・資料庫在 %LOCALAPPDATA%\SCS\scs.db，「不在」安裝資料夾裡：
+;   解除安裝或升級新版都不會刪除資料
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+#define AppName "音樂教室點名系統"
+
+[Setup]
+AppId={{8C1B7E2A-4F7D-4E7B-9C51-5A3D2E6B9F10}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+AppPublisher=SCS
+DefaultDirName={localappdata}\Programs\SCS
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+OutputDir=..\dist
+OutputBaseFilename=SCS-Setup-{#AppVersion}
+SetupIconFile=..\ui\assets\scs.ico
+UninstallDisplayIcon={app}\SCS.exe
+UninstallDisplayName={#AppName}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+CloseApplications=yes
+ShowLanguageDialog=auto
+
+[Languages]
+#if FileExists(AddBackslash(SourcePath) + "ChineseTraditional.isl")
+Name: "zh"; MessagesFile: "ChineseTraditional.isl"
+#endif
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "建立桌面捷徑"; GroupDescription: "捷徑："
+
+[Files]
+Source: "..\dist\SCS\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#AppName}"; Filename: "{app}\SCS.exe"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\SCS.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\SCS.exe"; Description: "立即開啟{#AppName}"; Flags: nowait postinstall skipifsilent

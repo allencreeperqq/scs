@@ -1,0 +1,176 @@
+"""首頁：今日課堂、待通知、待核准延長、即將作廢、系統狀態。"""
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from scs import clock, guard
+from scs.services import admin, leave, lessons, review
+from ui import alerts
+from ui.notify_dialog import NotifyDialog
+from ui.review_dialog import ReviewDialog
+
+
+def setup_missing(conn):
+    """排課前必須先有的資料；全部齊全回傳空清單。"""
+    q = lambda sql: conn.execute(sql).fetchone()[0]
+    missing = []
+    if q("SELECT COUNT(*) FROM rooms WHERE is_active = 1") == 0:
+        missing.append("新增教室（系統管理 → 教室與時段，限最高管理員）")
+    if q("SELECT COUNT(*) FROM teachers WHERE archived_at IS NULL") == 0:
+        missing.append("新增老師並設定可教課程（老師頁）")
+    if q("SELECT COUNT(*) FROM students WHERE archived_at IS NULL") == 0:
+        missing.append("新增學生（學生頁）")
+    if q("SELECT COUNT(*) FROM enrollments WHERE is_active = 1") == 0:
+        missing.append("為學生報名課程（學生頁 → 報名課程）")
+    if q("SELECT COUNT(*) FROM payments") == 0:
+        missing.append("登記繳費（學生頁 → 繳費）")
+    return missing
+
+
+def card(title):
+    f = QFrame()
+    f.setObjectName("card")
+    v = QVBoxLayout(f)
+    t = QLabel(f"<b>{title}</b>")
+    t.setStyleSheet("font-size:16px;")
+    v.addWidget(t)
+    return f, v
+
+
+class Dashboard(QWidget):
+    changed = Signal()
+
+    def __init__(self, conn, get_session):
+        super().__init__()
+        self.conn, self.get_session = conn, get_session
+        self.outer = QVBoxLayout(self)
+        self.body = None
+        self.refresh()
+
+    def refresh(self):
+        if self.body:
+            self.outer.removeWidget(self.body)
+            self.body.setParent(None)
+            self.body.deleteLater()
+        self.body = QWidget()
+        self.outer.addWidget(self.body)
+        g = QGridLayout(self.body)
+        now = clock.now()
+        today = now.date()
+        s = self.get_session()
+
+        # 開始使用（基本資料不齊時才顯示）
+        row0 = 0
+        missing = setup_missing(self.conn)
+        if missing:
+            c, v = card("開始使用：排課前請先完成以下設定")
+            c.setStyleSheet("QFrame#card { border: 2px solid #d9822b; }")
+            for m in missing:
+                v.addWidget(QLabel("☐ " + m))
+            if s.is_admin and "教室" in missing[0]:
+                b = QPushButton("前往新增教室")
+                b.setProperty("kind", "primary")
+                b.clicked.connect(lambda: self.window().goto_admin_tab(1))
+                v.addWidget(b)
+            g.addWidget(c, 0, 0, 1, 2)
+            row0 = 1
+
+        # 今日課堂
+        c, v = card(f"今日課堂（{today.isoformat()}）")
+        items = review.day_overview(self.conn, today)
+        counts = {}
+        for _, cat in items:
+            counts[cat] = counts.get(cat, 0) + 1
+        v.addWidget(QLabel(f"共 {len(items)} 堂　" + "　".join(f"{review.CATEGORY_LABELS[k]} {n}"
+                                                             for k, n in counts.items())))
+        for r, cat in items[:12]:
+            v.addWidget(QLabel(f"{r['start_time']}　{r['student']}　{r['teacher']}　{r['room']}　"
+                               f"<span style='color:#667'>{review.CATEGORY_LABELS[cat]}</span>"))
+        status = "✅ 今日已核對" if review.is_reviewed(self.conn, today) else "尚未核對（21:00 會自動提醒）"
+        row = QHBoxLayout()
+        row.addWidget(QLabel(status))
+        b = QPushButton("開啟今日核對")
+        b.clicked.connect(self.open_review)
+        row.addWidget(b)
+        v.addLayout(row)
+        v.addStretch()
+        g.addWidget(c, row0, 0, 2, 1)
+
+        # 待通知
+        c, v = card("待通知學生／老師")
+        pend = lessons.pending_notifications(self.conn)
+        v.addWidget(QLabel(f"{len(pend)} 則尚未確認通知" if pend else "沒有待通知的項目"))
+        for n in pend[:5]:
+            lab = QLabel(n["message"])
+            lab.setWordWrap(True)
+            lab.setObjectName("muted")
+            v.addWidget(lab)
+        if pend:
+            b = QPushButton("開啟通知清單")
+            b.setProperty("kind", "primary")
+            b.clicked.connect(lambda: (NotifyDialog(self.conn, self.get_session(), None, self).exec(), self.refresh()))
+            v.addWidget(b)
+        v.addStretch()
+        g.addWidget(c, row0, 1)
+
+        # 即將作廢
+        c, v = card("即將到期、還有未排課的堂數（14 天內）")
+        exp = admin.expiring_soon(self.conn, today)
+        if not exp:
+            v.addWidget(QLabel("沒有"))
+        for x in exp[:8]:
+            v.addWidget(QLabel(f"{x['student']}　到期日 {x['valid_until'].isoformat()}　尚有 {x['unscheduled']} 堂未排"))
+        v.addStretch()
+        g.addWidget(c, row0 + 1, 1)
+
+        # 延長申請
+        c, v = card("到期日延長申請（老師因素）")
+        pe = leave.pending_extensions(self.conn)
+        if not pe:
+            v.addWidget(QLabel("沒有待核准的申請"))
+        for x in pe:
+            row = QHBoxLayout()
+            row.addWidget(QLabel(f"{x['student']}　延長 {x['days']} 天　{x['reason']}　（{x['requested_by_name']} 申請）"))
+            if s.is_admin:
+                for text, ok in (("核准", True), ("駁回", False)):
+                    b = QPushButton(text)
+                    b.clicked.connect(lambda _=False, xid=x["id"], ok=ok: self.decide(xid, ok))
+                    row.addWidget(b)
+            v.addLayout(row)
+        if pe and not s.is_admin:
+            v.addWidget(QLabel("（需由最高管理員核准）"))
+        v.addStretch()
+        g.addWidget(c, row0 + 2, 0)
+
+        # 系統狀態
+        c, v = card("系統狀態")
+        st = guard.status(self.conn, now)
+        v.addWidget(QLabel(st.license.message))
+        if st.license.warning(today):
+            w = QLabel("⚠ " + st.license.warning(today))
+            w.setStyleSheet("color:#d9822b;")
+            v.addWidget(w)
+        for r in st.reasons():
+            lab = QLabel("⚠ " + r)
+            lab.setWordWrap(True)
+            lab.setStyleSheet("color:#c0392b;")
+            v.addWidget(lab)
+        if st.overdue_days and s.is_admin:
+            for d in st.overdue_days:
+                b = QPushButton(f"處理 {d} 逾期核對")
+                b.setProperty("kind", "danger")
+                b.clicked.connect(lambda _=False, d=d: self.open_review(clock.parse_date(d)))
+                v.addWidget(b)
+        v.addStretch()
+        g.addWidget(c, row0 + 2, 1)
+
+    def open_review(self, day=None):
+        ReviewDialog(self.conn, self.get_session(), day, self).exec()
+        self.refresh()
+        self.changed.emit()
+
+    def decide(self, xid, approve):
+        pw = alerts.confirm_critical(self, "核准延長" if approve else "駁回延長",
+                                     "確定" + ("核准" if approve else "駁回") + "這筆到期日延長申請？")
+        if pw is not None and alerts.run(self, leave.decide_extension, self.conn, self.get_session(), xid, approve, pw,
+                                         success="已處理")[0]:
+            self.refresh()

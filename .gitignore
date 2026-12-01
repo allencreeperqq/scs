@@ -1,0 +1,20 @@
+# 虛擬環境與打包產物
+.venv/
+.venv-build/
+build/
+dist/
+__pycache__/
+*.pyc
+packaging/ChineseTraditional.isl
+
+# 資料庫與門市資料（不可上傳）
+*.db
+*.db-shm
+*.db-wal
+error.log
+
+# 授權檔（發給特定門市，不放進版本庫）
+licenses/
+# 開發端私鑰本來就在 ~/.scs/，這裡再保險一次
+*.key
+registry.json

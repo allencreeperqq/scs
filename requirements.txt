@@ -1,0 +1,3 @@
+# 核心層（scs/）只需要 cryptography；PySide6 用於畫面與 PDF 輸出
+cryptography>=42
+PySide6>=6.7

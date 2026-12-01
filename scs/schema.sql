@@ -1,0 +1,206 @@
+-- 音樂教室上課點名系統 資料庫結構 v1
+-- 時間一律存本地時間字串：日期 'YYYY-MM-DD'，時間戳 'YYYY-MM-DD HH:MM:SS'
+
+CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id              INTEGER PRIMARY KEY,
+    username        TEXT NOT NULL UNIQUE,
+    display_name    TEXT NOT NULL,
+    password_hash   TEXT NOT NULL,
+    role            TEXT NOT NULL CHECK (role IN ('admin', 'staff')),
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    failed_logins   INTEGER NOT NULL DEFAULT 0,
+    locked_until    TEXT,
+    created_at      TEXT NOT NULL
+);
+-- 最高管理員只能有一個
+CREATE UNIQUE INDEX IF NOT EXISTS ux_single_admin ON users(role) WHERE role = 'admin';
+
+CREATE TABLE IF NOT EXISTS instruments (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    required_tag  TEXT            -- 教室需具備的設備標籤，例如 piano；NULL 表示任何教室皆可
+);
+
+CREATE TABLE IF NOT EXISTS course_types (
+    id            INTEGER PRIMARY KEY,
+    instrument_id INTEGER NOT NULL REFERENCES instruments(id),
+    level         INTEGER NOT NULL CHECK (level BETWEEN 1 AND 3),
+    is_active     INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (instrument_id, level)
+);
+
+CREATE TABLE IF NOT EXISTS rooms (
+    id              INTEGER PRIMARY KEY,
+    name            TEXT NOT NULL UNIQUE,
+    equipment_tags  TEXT NOT NULL DEFAULT '',   -- 逗號分隔，例如 'piano,amp'
+    is_active       INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS teachers (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL,
+    phone        TEXT NOT NULL DEFAULT '',
+    contact      TEXT NOT NULL DEFAULT '',
+    hourly_rate  INTEGER,
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    archived_at  TEXT,
+    archived_by  INTEGER REFERENCES users(id),
+    archive_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS teacher_courses (
+    teacher_id     INTEGER NOT NULL REFERENCES teachers(id),
+    course_type_id INTEGER NOT NULL REFERENCES course_types(id),
+    PRIMARY KEY (teacher_id, course_type_id)
+);
+
+CREATE TABLE IF NOT EXISTS students (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL,
+    birthday     TEXT,
+    phone        TEXT NOT NULL DEFAULT '',
+    contact      TEXT NOT NULL DEFAULT '',
+    guardian     TEXT NOT NULL DEFAULT '',
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    created_by   INTEGER NOT NULL REFERENCES users(id),
+    archived_at  TEXT,
+    archived_by  INTEGER REFERENCES users(id),
+    archive_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_students_name ON students(name);
+CREATE INDEX IF NOT EXISTS ix_students_phone ON students(phone);
+
+-- 學生報名某課程、指定老師
+CREATE TABLE IF NOT EXISTS enrollments (
+    id             INTEGER PRIMARY KEY,
+    student_id     INTEGER NOT NULL REFERENCES students(id),
+    course_type_id INTEGER NOT NULL REFERENCES course_types(id),
+    teacher_id     INTEGER NOT NULL REFERENCES teachers(id),
+    is_active      INTEGER NOT NULL DEFAULT 1,
+    created_at     TEXT NOT NULL
+);
+
+-- 每一筆繳費：N 期 = 4N 堂，到期日 = 繳費日 + 30N 天（含當日）
+CREATE TABLE IF NOT EXISTS payments (
+    id               INTEGER PRIMARY KEY,
+    enrollment_id    INTEGER NOT NULL REFERENCES enrollments(id),
+    paid_on          TEXT NOT NULL,
+    periods          INTEGER NOT NULL CHECK (periods BETWEEN 1 AND 6),
+    lessons_total    INTEGER NOT NULL,
+    base_valid_until TEXT NOT NULL,
+    amount           INTEGER NOT NULL DEFAULT 0,
+    received_by      INTEGER NOT NULL REFERENCES users(id),
+    created_at       TEXT NOT NULL,
+    expired_logged   INTEGER NOT NULL DEFAULT 0   -- 已寫入「到期作廢」摘要
+);
+
+-- 到期日延長（僅老師因素，需最高管理員核准）
+CREATE TABLE IF NOT EXISTS payment_extensions (
+    id               INTEGER PRIMARY KEY,
+    payment_id       INTEGER NOT NULL REFERENCES payments(id),
+    leave_request_id INTEGER REFERENCES leave_requests(id),
+    days             INTEGER NOT NULL CHECK (days > 0),
+    reason           TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+    requested_by     INTEGER NOT NULL REFERENCES users(id),
+    requested_at     TEXT NOT NULL,
+    decided_by       INTEGER REFERENCES users(id),
+    decided_at       TEXT,
+    decision_note    TEXT
+);
+
+-- 課堂。status：scheduled 已排定 / completed 已完成 / absent 缺席(扣堂) / leave 請假 / cancelled 取消
+CREATE TABLE IF NOT EXISTS lessons (
+    id             INTEGER PRIMARY KEY,
+    enrollment_id  INTEGER NOT NULL REFERENCES enrollments(id),
+    payment_id     INTEGER NOT NULL REFERENCES payments(id),
+    teacher_id     INTEGER NOT NULL REFERENCES teachers(id),
+    room_id        INTEGER NOT NULL REFERENCES rooms(id),
+    lesson_date    TEXT NOT NULL,
+    start_time     TEXT NOT NULL,   -- 'HH:30'
+    status         TEXT NOT NULL DEFAULT 'scheduled'
+                   CHECK (status IN ('scheduled','completed','absent','leave','cancelled')),
+    makeup_of      INTEGER REFERENCES lessons(id),
+    status_note    TEXT,
+    created_by     INTEGER NOT NULL REFERENCES users(id),
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_lessons_date ON lessons(lesson_date, start_time);
+CREATE INDEX IF NOT EXISTS ix_lessons_payment ON lessons(payment_id);
+
+-- 簽到：每次勾選一筆，記錄登記人（需求 6e）
+CREATE TABLE IF NOT EXISTS attendance (
+    id          INTEGER PRIMARY KEY,
+    lesson_id   INTEGER NOT NULL REFERENCES lessons(id),
+    party       TEXT NOT NULL CHECK (party IN ('student','teacher')),
+    checked_at  TEXT NOT NULL,
+    checked_by  INTEGER NOT NULL REFERENCES users(id),
+    device      TEXT NOT NULL,
+    revoked_at  TEXT,
+    revoked_by  INTEGER REFERENCES users(id),
+    revoke_reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attendance_active
+    ON attendance(lesson_id, party) WHERE revoked_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS leave_requests (
+    id             INTEGER PRIMARY KEY,
+    lesson_id      INTEGER NOT NULL REFERENCES lessons(id),
+    party          TEXT NOT NULL CHECK (party IN ('student','teacher')),
+    leave_type     TEXT NOT NULL,
+    notify_method  TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    is_in_advance  INTEGER NOT NULL,
+    created_by     INTEGER NOT NULL REFERENCES users(id),
+    created_at     TEXT NOT NULL
+);
+
+-- 異動後「已通知學生／老師」確認清單（系統不自動發送訊息）
+CREATE TABLE IF NOT EXISTS notifications (
+    id           INTEGER PRIMARY KEY,
+    lesson_id    INTEGER NOT NULL REFERENCES lessons(id),
+    target       TEXT NOT NULL CHECK (target IN ('student','teacher')),
+    message      TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    notified_at  TEXT,
+    notified_by  INTEGER REFERENCES users(id)
+);
+
+-- 每日 21:00 核對簽核
+CREATE TABLE IF NOT EXISTS daily_reviews (
+    review_date  TEXT PRIMARY KEY,
+    reviewed_by  INTEGER NOT NULL REFERENCES users(id),
+    reviewed_at  TEXT NOT NULL,
+    is_late      INTEGER NOT NULL DEFAULT 0,
+    late_reason  TEXT
+);
+
+-- 稽核日誌：只增不改，hash chain 防竄改。summary 非 NULL 者列入月度摘要頁
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id          INTEGER PRIMARY KEY,
+    ts          TEXT NOT NULL,
+    user_id     INTEGER,
+    action      TEXT NOT NULL,
+    entity      TEXT,
+    entity_id   INTEGER,
+    before_json TEXT,
+    after_json  TEXT,
+    summary     TEXT,
+    prev_hash   TEXT NOT NULL,
+    hash        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_audit_ts ON audit_logs(ts);
+
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_logs
+BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_logs
+BEGIN SELECT RAISE(ABORT, 'audit_logs is append-only'); END;
