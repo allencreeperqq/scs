@@ -39,12 +39,12 @@ if (Test-Path "dist\SCS") { Remove-Item -Recurse -Force "dist\SCS" }
 & $Py -m PyInstaller --noconfirm --clean packaging\scs.spec; Check "PyInstaller"
 if (Test-Path "dist\SCS\_internal\tools") { throw "打包結果含有 tools\（授權工具），停止" }
 
-Step "下載繁體中文安裝畫面（失敗則使用英文）"
+Step "準備繁體中文安裝畫面（Inno Setup 內建優先，沒有才下載）"
 $Isl = "packaging\ChineseTraditional.isl"
 if (-not (Test-Path $Isl)) {
     try {
         Invoke-WebRequest -UseBasicParsing -OutFile $Isl `
-            "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseTraditional.isl"
+            "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseTraditional.isl"
     } catch { Write-Warning "無法下載中文語系檔，安裝畫面將是英文：$_" }
 }
 

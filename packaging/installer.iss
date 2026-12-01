@@ -34,8 +34,12 @@ CloseApplications=yes
 ShowLanguageDialog=auto
 
 [Languages]
-#if FileExists(AddBackslash(SourcePath) + "ChineseTraditional.isl")
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseTraditional.isl")
+Name: "zh"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
+#elif FileExists(AddBackslash(SourcePath) + "ChineseTraditional.isl")
 Name: "zh"; MessagesFile: "ChineseTraditional.isl"
+#else
+  #pragma warning "找不到繁體中文語系檔，安裝畫面將是英文"
 #endif
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
