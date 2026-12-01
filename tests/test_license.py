@@ -106,7 +106,7 @@ class TestNetworkIsolation(unittest.TestCase):
 
     def test_only_the_revocation_fetcher_uses_network(self):
         files = list((ROOT / "scs").rglob("*.py")) + list((ROOT / "ui").rglob("*.py")) + [ROOT / "app.py"]
-        hits = sorted(str(p.relative_to(ROOT)) for p in files if self.NET.search(p.read_text(encoding="utf-8")))
+        hits = sorted(p.relative_to(ROOT).as_posix() for p in files if self.NET.search(p.read_text(encoding="utf-8")))
         self.assertEqual(hits, ["ui/crl_fetcher.py"])
 
     def test_fetcher_only_downloads(self):
