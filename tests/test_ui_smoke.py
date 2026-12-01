@@ -26,7 +26,7 @@ class TestUISmoke(Base):
             self.app.processEvents()
         w.pages[1][1].set_mode("month")
         self.app.processEvents()
-        self.assertEqual(w.nav.count(), 6)
+        self.assertEqual(w.nav.count(), 7)          # 含「設定」與「系統管理」
         w.close()
 
     def test_staff_has_no_admin_page(self):

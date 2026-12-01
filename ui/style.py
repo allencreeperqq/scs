@@ -2,10 +2,10 @@
 FONT_STACK = "'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Noto Sans CJK TC', 'Noto Sans TC', sans-serif"
 
 APP_QSS = """
-* { font-family: FONT_STACK_PLACEHOLDER; font-size: 14px; }
+* { font-family: FONT_STACK_PLACEHOLDER; font-size: FONT_SIZE_PLACEHOLDERpx; }
 QWidget { color: #1f2933; }
 QMainWindow, QDialog { background: #f6f7f9; }
-QListWidget#nav { background: #22303f; color: #dfe6ee; border: none; font-size: 15px; }
+QListWidget#nav { background: #22303f; color: #dfe6ee; border: none; font-size: NAV_SIZE_PLACEHOLDERpx; }
 QListWidget#nav::item { padding: 12px 16px; }
 QListWidget#nav::item:selected { background: #3b82c4; color: white; }
 QPushButton { padding: 6px 14px; border-radius: 4px; border: 1px solid #b8c2cc; background: white; }
@@ -18,7 +18,7 @@ QLineEdit, QComboBox, QDateEdit, QSpinBox, QPlainTextEdit { padding: 4px; border
 QTableWidget { background: white; gridline-color: #dde3ea; }
 QHeaderView::section { background: #e8eef5; padding: 4px; border: none; border-right: 1px solid #d0d8e0; }
 QLabel#banner { background: #c0392b; color: white; padding: 8px; font-weight: bold; }
-QLabel#h1 { font-size: 20px; font-weight: bold; }
+QLabel#h1 { font-size: H1_SIZE_PLACEHOLDERpx; font-weight: bold; }
 QLabel#muted { color: #667; }
 QFrame#card { background: white; border: 1px solid #dde3ea; border-radius: 6px; }
 QTabWidget::pane { background: white; }
@@ -26,7 +26,20 @@ QToolTip { color: #1f2933; background: #ffffe8; border: 1px solid #ccc; }
 """.replace("FONT_STACK_PLACEHOLDER", FONT_STACK)
 
 
-def apply_theme(app):
+def build_qss(font_size=14):
+    return (APP_QSS.replace("FONT_SIZE_PLACEHOLDER", str(font_size))
+            .replace("NAV_SIZE_PLACEHOLDER", str(font_size + 1))
+            .replace("H1_SIZE_PLACEHOLDER", str(font_size + 6)))
+
+
+def apply_prefs(app, prefs):
+    """套用設定頁的顯示設定（字體大小、課堂顏色）。可在執行中重複呼叫。"""
+    from scs.services.prefs import lesson_colors
+    LESSON_COLORS.update(lesson_colors(prefs))
+    app.setStyleSheet(build_qss(prefs["font_size"]))
+
+
+def apply_theme(app, prefs=None):
     """固定使用淺色主題，不跟隨系統深色模式（否則會出現白字配淺色底、看不到文字）。"""
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QFont, QPalette
@@ -54,7 +67,10 @@ def apply_theme(app):
         if f.exactMatch() or fam == "Noto Sans CJK TC":
             app.setFont(f)
             break
-    app.setStyleSheet(APP_QSS)
+    if prefs:
+        apply_prefs(app, prefs)
+    else:
+        app.setStyleSheet(build_qss())
 
 # 課堂狀態色塊：(背景, 文字)
 LESSON_COLORS = {

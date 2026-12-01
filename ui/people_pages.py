@@ -375,7 +375,7 @@ class TeachersPage(QWidget):
         reason, ok = QInputDialog.getText(self, "刪除老師", "刪除原因：")
         if not ok:
             return
-        pw = alerts.confirm_critical(self, "刪除老師", f"確定刪除老師「{t['name']}」？（僅最高管理員）", f"原因：{reason}",
+        pw = alerts.confirm_critical(self, "刪除老師", f"確定刪除老師「{t['name']}」？（僅管理員以上）", f"原因：{reason}",
                                      type_text=t["name"])
         if pw is not None and alerts.run(self, people.archive_teacher, self.conn, self.get_session(), t["id"], reason,
                                          pw, success="已刪除老師")[0]:

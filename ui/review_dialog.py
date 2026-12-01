@@ -27,7 +27,7 @@ class ReviewDialog(QDialog):
                            "font-size:18px;font-weight:bold;")
         lay.addWidget(head)
         note = QLabel("請確認今天所有課堂：未簽到的請補簽、標記缺席（扣堂）或補登請假。全部處理完才能簽核。\n"
-                      "今天沒有簽核，明天系統會變成唯讀，需由最高管理員處理。")
+                      "今天沒有簽核，明天系統會變成唯讀，需由管理員以上處理。")
         note.setWordWrap(True)
         lay.addWidget(note)
         self.table = table(["時段", "學生", "老師", "教室", "學生", "老師", "狀況"])

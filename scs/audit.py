@@ -52,12 +52,17 @@ def verify_chain(conn):
     return None
 
 
-def monthly_summary(conn, year, month):
-    """月度摘要頁的事件（白話描述），依時間排序。"""
+def monthly_summary(conn, year, month, include_root=False):
+    """月度摘要頁的事件（白話描述），依時間排序。
+
+    最高管理員自己的操作不列入月報（只有最高管理員能在「稽核紀錄」看到），include_root=True 才包含。
+    """
     prefix = f"{year:04d}-{month:02d}-"
     return conn.execute(
         "SELECT a.ts, a.summary, u.display_name AS by_name FROM audit_logs a "
         "LEFT JOIN users u ON u.id = a.user_id "
-        "WHERE a.summary IS NOT NULL AND a.ts LIKE ? ORDER BY a.id",
+        "WHERE a.summary IS NOT NULL AND a.ts LIKE ? "
+        + ("" if include_root else "AND (u.role IS NULL OR u.role != 'admin') ")
+        + "ORDER BY a.id",
         (prefix + "%",),
     ).fetchall()

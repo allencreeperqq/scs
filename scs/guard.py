@@ -2,7 +2,7 @@
 
 唯讀原因有兩種：
 1. 授權無效／過期／時間倒退 → 所有人唯讀（僅最高管理員可匯入授權）
-2. 有日期在當天沒完成 21:00 核對 → 職員唯讀，只有最高管理員能處理並解除
+2. 有日期在當天沒完成 21:00 核對 → 職員唯讀，管理員以上能處理並解除
 """
 from dataclasses import dataclass, field
 
@@ -18,14 +18,14 @@ class SystemStatus:
     def read_only_for(self, session):
         if not self.license.ok:
             return True
-        return bool(self.overdue_days) and not (session and session.is_admin)
+        return bool(self.overdue_days) and not (session and session.can("unlock"))
 
     def reasons(self):
         out = []
         if not self.license.ok:
             out.append(self.license.message)
         if self.overdue_days:
-            out.append("以下日期未在當天完成 21:00 核對，需由最高管理員處理後才能恢復："
+            out.append("以下日期未在當天完成 21:00 核對，需由管理員以上處理後才能恢復："
                        + "、".join(self.overdue_days))
         return out
 

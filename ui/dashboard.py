@@ -14,7 +14,7 @@ def setup_missing(conn):
     q = lambda sql: conn.execute(sql).fetchone()[0]
     missing = []
     if q("SELECT COUNT(*) FROM rooms WHERE is_active = 1") == 0:
-        missing.append("新增教室（系統管理 → 教室與時段，限最高管理員）")
+        missing.append("新增教室（系統管理 → 教室與時段，限管理員以上）")
     if q("SELECT COUNT(*) FROM teachers WHERE archived_at IS NULL") == 0:
         missing.append("新增老師並設定可教課程（老師頁）")
     if q("SELECT COUNT(*) FROM students WHERE archived_at IS NULL") == 0:
@@ -66,10 +66,10 @@ class Dashboard(QWidget):
             c.setStyleSheet("QFrame#card { border: 2px solid #d9822b; }")
             for m in missing:
                 v.addWidget(QLabel("☐ " + m))
-            if s.is_admin and "教室" in missing[0]:
+            if s.can("room_manage") and "教室" in missing[0]:
                 b = QPushButton("前往新增教室")
                 b.setProperty("kind", "primary")
-                b.clicked.connect(lambda: self.window().goto_admin_tab(1))
+                b.clicked.connect(lambda: self.window().goto_admin_tab("教室與時段"))
                 v.addWidget(b)
             g.addWidget(c, 0, 0, 1, 2)
             row0 = 1
@@ -130,31 +130,27 @@ class Dashboard(QWidget):
         for x in pe:
             row = QHBoxLayout()
             row.addWidget(QLabel(f"{x['student']}　延長 {x['days']} 天　{x['reason']}　（{x['requested_by_name']} 申請）"))
-            if s.is_admin:
+            if s.can("extension_decide"):
                 for text, ok in (("核准", True), ("駁回", False)):
                     b = QPushButton(text)
                     b.clicked.connect(lambda _=False, xid=x["id"], ok=ok: self.decide(xid, ok))
                     row.addWidget(b)
             v.addLayout(row)
-        if pe and not s.is_admin:
-            v.addWidget(QLabel("（需由最高管理員核准）"))
+        if pe and not s.can("extension_decide"):
+            v.addWidget(QLabel("（需由管理員以上核准）"))
         v.addStretch()
         g.addWidget(c, row0 + 2, 0)
 
         # 系統狀態
         c, v = card("系統狀態")
         st = guard.status(self.conn, now)
-        v.addWidget(QLabel(st.license.message))
-        if st.license.warning(today):
-            w = QLabel("⚠ " + st.license.warning(today))
-            w.setStyleSheet("color:#d9822b;")
-            v.addWidget(w)
+        v.addWidget(QLabel("授權有效" if st.license.ok else st.license.message))   # 不顯示授權到期倒數
         for r in st.reasons():
             lab = QLabel("⚠ " + r)
             lab.setWordWrap(True)
             lab.setStyleSheet("color:#c0392b;")
             v.addWidget(lab)
-        if st.overdue_days and s.is_admin:
+        if st.overdue_days and s.can("unlock"):
             for d in st.overdue_days:
                 b = QPushButton(f"處理 {d} 逾期核對")
                 b.setProperty("kind", "danger")
@@ -164,7 +160,11 @@ class Dashboard(QWidget):
         g.addWidget(c, row0 + 2, 1)
 
     def open_review(self, day=None):
-        ReviewDialog(self.conn, self.get_session(), day, self).exec()
+        win = self.window()
+        if hasattr(win, "open_review"):      # 統一由主視窗開啟，避免同時出現兩個核對視窗
+            win.open_review(day)
+        else:
+            ReviewDialog(self.conn, self.get_session(), day, self).exec()
         self.refresh()
         self.changed.emit()
 

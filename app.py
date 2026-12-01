@@ -65,10 +65,11 @@ def main():
     app.setApplicationName("音樂教室點名系統")
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     install_error_handler(Path(args.db).parent / "error.log")
-    apply_theme(app)
+    conn = db.connect(args.db)
+    from scs.services.prefs import get_prefs
+    apply_theme(app, get_prefs(conn))
     activity = ActivityFilter()
     app.installEventFilter(activity)
-    conn = db.connect(args.db)
 
     from scs import auth
     if not auth.has_admin(conn) and SetupAdminDialog(conn).exec() != SetupAdminDialog.Accepted:

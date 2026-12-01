@@ -1,4 +1,4 @@
--- 音樂教室上課點名系統 資料庫結構 v1
+-- 音樂教室上課點名系統 資料庫結構 v2（v2：新增「管理員」角色 manager）
 -- 時間一律存本地時間字串：日期 'YYYY-MM-DD'，時間戳 'YYYY-MM-DD HH:MM:SS'
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
     username        TEXT NOT NULL UNIQUE,
     display_name    TEXT NOT NULL,
     password_hash   TEXT NOT NULL,
-    role            TEXT NOT NULL CHECK (role IN ('admin', 'staff')),
+    role            TEXT NOT NULL CHECK (role IN ('admin', 'manager', 'staff')),  -- admin = 最高管理員
     is_active       INTEGER NOT NULL DEFAULT 1,
     failed_logins   INTEGER NOT NULL DEFAULT 0,
     locked_until    TEXT,

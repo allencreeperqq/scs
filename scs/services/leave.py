@@ -1,7 +1,7 @@
 """請假、調課與到期日延長（需求 3、10）。
 
 - 學生事先請假：不扣堂，不延長期限，須在到期日前調課
-- 老師請假：不扣學生堂數，可申請延長到期日，需最高管理員核准
+- 老師請假：不扣學生堂數，可申請延長到期日，需管理員以上核准
 - 課堂開始後才登記請假：需重新輸入密碼並寫原因（避免事後補登）
 """
 from .. import audit, clock
@@ -60,7 +60,7 @@ def request_leave(conn, session, lesson_id, party, leave_type, notify_method, re
 
 
 def request_extension(conn, session, leave_request_id, reason, days=DEFAULT_EXTENSION_DAYS, now=None):
-    """老師請假後，申請延長該筆繳費的到期日（待最高管理員核准）。"""
+    """老師請假後，申請延長該筆繳費的到期日（待管理員以上核准）。"""
     now = begin(conn, session, "extension_request", now)
     reason = need(reason, "請填寫延長原因")
     if not isinstance(days, int) or not 1 <= days <= 60:

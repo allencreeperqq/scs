@@ -17,9 +17,10 @@ def qdate(d):
 class ScheduleDialog(QDialog):
     """mode: 'new' 新增、'edit' 調整既有課堂、'makeup' 為請假課堂安排調課。"""
 
-    def __init__(self, conn, session, mode="new", lesson=None, day=None, slot=None, parent=None):
+    def __init__(self, conn, session, mode="new", lesson=None, day=None, slot=None, parent=None, room_id=None):
         super().__init__(parent)
         self.conn, self.session, self.mode, self.lesson = conn, session, mode, lesson
+        self.preferred_room = room_id      # 日檢視雙擊某教室欄時預先選好該教室
         self.result_lesson_id = None
         self.setWindowTitle({"new": "新增課堂", "edit": "調整課堂", "makeup": "安排調課"}[mode])
         self.setMinimumWidth(520)
@@ -109,13 +110,15 @@ class ScheduleDialog(QDialog):
         ignore = self.lesson["id"] if self.mode == "edit" else None
         for r in lessons.available_rooms(self.conn, eid, self.day(), self.start_time(), ignore_lesson_id=ignore):
             self.room.addItem(f"{r['name']}（{r['equipment_tags'] or '一般'}）", r["id"])
+        if self.preferred_room is not None and self.room.findData(self.preferred_room) >= 0:
+            self.room.setCurrentIndex(self.room.findData(self.preferred_room))
         if self.mode == "edit" and self.teacher.count() == 0:
             for t in people.teachers_for_course(self.conn, self.lesson["course_type_id"]):
                 self.teacher.addItem(t["name"], t["id"])
             self.teacher.setCurrentIndex(max(0, self.teacher.findData(self.lesson["teacher_id"])))
         if self.room.count() == 0:
             if lessons.room_count(self.conn) == 0:
-                self.info.setText("⚠ 系統裡還沒有任何教室。請最高管理員到「系統管理 → 教室與時段」新增教室後再排課。")
+                self.info.setText("⚠ 系統裡還沒有任何教室。請管理員以上到「系統管理 → 教室與時段」新增教室後再排課。")
             else:
                 why = lessons.unavailable_room_reasons(self.conn, eid, self.day(), self.start_time(), ignore)
                 self.info.setText("⚠ 這個時段沒有可用的教室，請換時段：\n" + "\n".join("・" + w for w in why))

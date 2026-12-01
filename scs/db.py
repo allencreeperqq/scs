@@ -2,7 +2,7 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 # (樂器, 教室需具備的設備標籤)
@@ -29,9 +29,45 @@ def connect(path=":memory:"):
 
 def init_schema(conn):
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-    if conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 0:
+    row = conn.execute("SELECT version FROM schema_version").fetchone()
+    if row is None:
         conn.execute("INSERT INTO schema_version(version) VALUES (?)", (SCHEMA_VERSION,))
         _seed(conn)
+    elif row["version"] < 2:
+        _migrate_v2(conn)
+
+
+_USERS_V2 = """
+CREATE TABLE users_v2 (
+    id              INTEGER PRIMARY KEY,
+    username        TEXT NOT NULL UNIQUE,
+    display_name    TEXT NOT NULL,
+    password_hash   TEXT NOT NULL,
+    role            TEXT NOT NULL CHECK (role IN ('admin', 'manager', 'staff')),
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    failed_logins   INTEGER NOT NULL DEFAULT 0,
+    locked_until    TEXT,
+    created_at      TEXT NOT NULL
+)"""
+
+
+def _migrate_v2(conn):
+    """v1 → v2：users.role 允許 'manager'（管理員）。SQLite 不能改 CHECK，只能重建資料表，資料原封不動搬移。"""
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with transaction(conn):
+            conn.execute(_USERS_V2)
+            conn.execute("INSERT INTO users_v2 SELECT id, username, display_name, password_hash, role, is_active, "
+                         "failed_logins, locked_until, created_at FROM users")
+            conn.execute("DROP TABLE users")
+            conn.execute("ALTER TABLE users_v2 RENAME TO users")
+            conn.execute("CREATE UNIQUE INDEX ux_single_admin ON users(role) WHERE role = 'admin'")
+            conn.execute("UPDATE schema_version SET version = 2")
+            bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if bad:
+                raise RuntimeError(f"資料庫升級後外鍵檢查失敗：{[tuple(b) for b in bad][:5]}")
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def _seed(conn):

@@ -16,9 +16,17 @@ def _month_range(year, month):
     return date(year, month, 1), date(year, month, monthrange(year, month)[1])
 
 
+# 月報不呈現最高管理員的操作：登記人等欄位顯示為「—」
+def _name(col, alias):
+    return f"CASE {alias}.role WHEN 'admin' THEN '{ROOT_MASK}' ELSE {alias}.{col} END"
+
+
+ROOT_MASK = "—"
+
+
 def _checks(conn, lesson_id):
     out = {}
-    for r in conn.execute("SELECT a.party, a.checked_at, u.display_name FROM attendance a "
+    for r in conn.execute(f"SELECT a.party, a.checked_at, {_name('display_name', 'u')} AS display_name FROM attendance a "
                           "JOIN users u ON u.id = a.checked_by WHERE a.lesson_id = ? AND a.revoked_at IS NULL",
                           (lesson_id,)):
         out[r["party"]] = (r["checked_at"][11:16], r["display_name"])
@@ -69,7 +77,8 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
         })
 
     leaves = conn.execute(
-        "SELECT lr.*, l.lesson_date, l.start_time, s.name AS student, t.name AS teacher, u.display_name AS by_name, "
+        "SELECT lr.*, l.lesson_date, l.start_time, s.name AS student, t.name AS teacher, "
+        f"{_name('display_name', 'u')} AS by_name, "
         "(SELECT m.lesson_date || ' ' || m.start_time FROM lessons m WHERE m.makeup_of = l.id "
         " AND m.status != 'cancelled') AS makeup "
         "FROM leave_requests lr JOIN lessons l ON l.id = lr.lesson_id JOIN enrollments e ON e.id = l.enrollment_id "
@@ -80,7 +89,8 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
         [start.isoformat(), end.isoformat()] + [x for x in (teacher_id, student_id) if x]).fetchall()
 
     extensions = conn.execute(
-        "SELECT x.*, s.name AS student, ru.display_name AS requested_name, du.display_name AS decided_name "
+        f"SELECT x.*, s.name AS student, {_name('display_name', 'ru')} AS requested_name, "
+        f"{_name('display_name', 'du')} AS decided_name "
         "FROM payment_extensions x JOIN payments p ON p.id = x.payment_id "
         "JOIN enrollments e ON e.id = p.enrollment_id JOIN students s ON s.id = e.student_id "
         "JOIN users ru ON ru.id = x.requested_by LEFT JOIN users du ON du.id = x.decided_by "

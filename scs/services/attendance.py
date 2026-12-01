@@ -49,7 +49,7 @@ def check_in(conn, session, lesson_id, party, late_reason=None, now=None):
 
 
 def revoke_check(conn, session, lesson_id, party, reason, password=None, now=None):
-    """取消勾選。已完成的課堂只有最高管理員可撤銷，且需重新輸入密碼。"""
+    """取消勾選。已完成的課堂只有管理員以上可撤銷，且需重新輸入密碼。"""
     now = begin(conn, session, "checkin", now)
     reason = need(reason, "請填寫取消勾選的原因")
     les = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (lesson_id,), "找不到課堂")

@@ -1,7 +1,7 @@
 """每日 21:00 核對（需求 9）。
 
 - 21:00 起提示當天核對；必須在當天簽核
-- 隔天不能補核對：有未核對日期時，系統對職員唯讀，只有最高管理員能處理並補簽（記錄為逾期）
+- 隔天不能補核對：有未核對日期時，系統對職員唯讀，管理員以上能處理並補簽（記錄為逾期）
 """
 from datetime import time
 
@@ -69,7 +69,7 @@ def mark_absent(conn, session, lesson_id, now=None):
 
 
 def sign_review(conn, session, day, password, late_reason=None, now=None):
-    """簽核某天的核對。當天由職員簽；過去的日期只有最高管理員能補簽（記為逾期）。"""
+    """簽核某天的核對。當天由職員簽；過去的日期只有管理員以上能補簽（記為逾期）。"""
     now = now or clock.now()
     day = clock.parse_date(day)
     if day > now.date():
@@ -95,5 +95,5 @@ def sign_review(conn, session, day, password, late_reason=None, now=None):
             counts[c] = counts.get(c, 0) + 1
         audit.log(conn, session.user_id, "review.sign", "daily_review", None,
                   after={"date": day.isoformat(), "counts": counts, "late": is_late},
-                  summary=(f"{day.isoformat()} 逾期未核對，由最高管理員補核對並解除唯讀（原因：{late_reason}）"
+                  summary=(f"{day.isoformat()} 逾期未核對，由管理員補核對並解除唯讀（原因：{late_reason}）"
                            if is_late else None), now=now)

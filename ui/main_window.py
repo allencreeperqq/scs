@@ -1,11 +1,12 @@
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QEvent, QObject, QTimer
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QMainWindow, QPushButton, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow, QPushButton,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from scs import auth, clock, guard
-from scs.services import payments, review
+from scs.services import payments, prefs as prefs_svc, review
 from ui.admin_page import AdminPage
 from ui.calendar_page import CalendarPage
 from ui.crl_fetcher import RevocationFetcher
@@ -14,9 +15,11 @@ from ui.login import LoginDialog
 from ui.people_pages import StudentsPage, TeachersPage
 from ui.reports_page import ReportsPage
 from ui.review_dialog import ReviewDialog
+from ui.settings_page import SettingsPage
+from ui.style import apply_prefs
 
-IDLE_LOCK_MINUTES = 10
 REVIEW_REMIND_MINUTES = 10
+ADMIN_TAB_PERMS = ("user_manage", "room_manage", "license_import", "audit_view")
 
 
 class ActivityFilter(QObject):
@@ -48,9 +51,10 @@ class MainWindow(QMainWindow):
         side.setStyleSheet("QWidget#side { background: #22303f; }")
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 0)
+        self.prefs = prefs_svc.get_prefs(conn)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(170)
+        self.nav.setFixedWidth(self.prefs["nav_width"])
         sv.addWidget(self.nav)
         self.who = QLabel()
         self.who.setStyleSheet("color:#dfe6ee;padding:10px;")
@@ -99,21 +103,31 @@ class MainWindow(QMainWindow):
         gs = self.get_session
         self.pages = [("首頁", Dashboard(self.conn, gs)), ("日曆", CalendarPage(self.conn, gs)),
                       ("學生", StudentsPage(self.conn, gs)), ("老師", TeachersPage(self.conn, gs)),
-                      ("報表", ReportsPage(self.conn, gs))]
-        if self.session.is_admin:
+                      ("報表", ReportsPage(self.conn, gs)), ("設定", SettingsPage(self.conn, gs))]
+        if any(self.session.can(p) for p in ADMIN_TAB_PERMS):
             self.pages.append(("系統管理", AdminPage(self.conn, gs)))
         for name, page in self.pages:
             self.nav.addItem(name)
             self.stack.addWidget(page)
             if hasattr(page, "changed"):
                 page.changed.connect(self.on_changed)
-        self.who.setText(f"{self.session.display_name}\n（{'最高管理員' if self.session.is_admin else '職員'}）")
+        self.who.setText(f"{self.session.display_name}\n（{self.session.role_label}）")
 
-    def goto_admin_tab(self, tab_index):
+    def goto_admin_tab(self, tab):
+        """tab：分頁名稱（例如「教室與時段」）。"""
         for i, (name, page) in enumerate(self.pages):
             if name == "系統管理":
                 self.nav.setCurrentRow(i)
-                page.tabs.setCurrentIndex(tab_index)
+                page.select_tab(tab)
+
+    def apply_settings(self):
+        """設定頁儲存後：重新套用字體、顏色、選單寬度並重建各頁。"""
+        self.prefs = prefs_svc.get_prefs(self.conn)
+        apply_prefs(QApplication.instance(), self.prefs)
+        self.nav.setFixedWidth(self.prefs["nav_width"])
+        current = self.nav.currentRow()
+        self.build_pages()
+        self.nav.setCurrentRow(max(0, min(current, self.nav.count() - 1)))
 
     def switch(self, i):
         if i < 0:
@@ -132,38 +146,54 @@ class MainWindow(QMainWindow):
     def update_status(self):
         st = guard.status(self.conn)
         reasons = st.reasons()
-        warn = st.license.warning(clock.now().date())
-        self.banner.setVisible(bool(reasons or warn))
+        self.banner.setVisible(bool(reasons))     # 授權到期倒數不顯示
         if reasons:
             prefix = "🔒 唯讀模式：" if st.read_only_for(self.session) else "⚠ "
             self.banner.setText(prefix + "　".join(reasons))
-            self.banner.setStyleSheet("")
-        elif warn:
-            self.banner.setText("⚠ " + warn)
-            self.banner.setStyleSheet("background:#d9822b;")
 
     # ----- 定時檢查 -----
     def tick(self):
         now = clock.now()
-        if datetime.now() - self.activity.last > timedelta(minutes=IDLE_LOCK_MINUTES):
-            self.lock()
+        idle = self.prefs["idle_logout_minutes"]          # 0 = 不自動登出（預設）
+        if idle and datetime.now() - self.activity.last > timedelta(minutes=idle):
+            self.lock(f"閒置超過 {idle} 分鐘，請重新登入。")
             return
         self.update_status()
         payments.log_expired_payments(self.conn, now)
         snoozed = self.review_snoozed_until and now < self.review_snoozed_until
-        if not self.review_open and not snoozed and review.is_review_due(self.conn, now):
-            self.review_open = True
-            d = ReviewDialog(self.conn, self.session, parent=self)
-            d.showFullScreen()
-            if d.exec() != ReviewDialog.Accepted:
+        if (self.prefs["review_popup"] and not self.review_open and not snoozed
+                and review.is_review_due(self.conn, now)):
+            if not self.open_review(auto=True):
                 self.review_snoozed_until = now + timedelta(minutes=REVIEW_REMIND_MINUTES)
-            self.review_open = False
-            self.switch(self.stack.currentIndex())
 
-    def lock(self):
+    def open_review(self, day=None, auto=False):
+        """開啟核對視窗。整個程式同一時間只會有一個核對視窗（自動跳出與手動開啟共用這裡）。
+
+        回傳是否完成簽核。
+        """
+        if self.review_open:
+            return False
+        self.review_open = True
+        try:
+            if self.isMinimized() or not self.isVisible():
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            d = ReviewDialog(self.conn, self.session, day or None, parent=self)
+            # 一般的大視窗（不用全螢幕）：全螢幕時，從核對視窗再開的簽到／確認視窗會被壓在後面而無法點擊
+            screen = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+            d.resize(int(screen.width() * 0.8), int(screen.height() * 0.8))
+            d.move(screen.center() - d.rect().center())
+            ok = d.exec() == ReviewDialog.Accepted
+        finally:
+            self.review_open = False
+        self.switch(self.stack.currentIndex())
+        return ok
+
+    def lock(self, message="請重新登入。", title="已鎖定"):
         self.timer.stop()
         self.hide()
-        d = LoginDialog(self.conn, "已鎖定", f"閒置超過 {IDLE_LOCK_MINUTES} 分鐘，請重新登入。")
+        d = LoginDialog(self.conn, title, message)
         d.user.setText(self.session.username)
         d.pw.setFocus()
         if d.exec() != LoginDialog.Accepted:
@@ -180,5 +210,4 @@ class MainWindow(QMainWindow):
 
     def logout(self):
         auth.logout(self.conn, self.session)
-        self.activity.last = datetime.min
-        self.tick()
+        self.lock("已登出。請登入。", "登入")

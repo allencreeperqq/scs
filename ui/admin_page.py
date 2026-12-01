@@ -1,5 +1,7 @@
-"""系統管理（僅最高管理員）：帳號、教室、營業時段、授權、稽核紀錄。"""
-from datetime import date
+"""系統管理：依權限顯示分頁。
+
+最高管理員：帳號、教室與時段、授權、稽核紀錄；管理員：教室與時段。
+"""
 from pathlib import Path
 
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton,
@@ -16,22 +18,29 @@ class AdminPage(QWidget):
         super().__init__()
         self.conn, self.get_session = conn, get_session
         lay = QVBoxLayout(self)
-        h = QLabel("系統管理（最高管理員）")
+        s = get_session()
+        h = QLabel(f"系統管理（{s.role_label}）")
         h.setObjectName("h1")
         lay.addWidget(h)
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs)
-        self.tabs.addTab(self.users_tab(), "帳號")
-        self.tabs.addTab(self.rooms_tab(), "教室與時段")
-        self.tabs.addTab(self.license_tab(), "授權")
-        self.tabs.addTab(self.audit_tab(), "稽核紀錄")
+        for perm, build, name in (("user_manage", self.users_tab, "帳號"), ("room_manage", self.rooms_tab, "教室與時段"),
+                                  ("license_import", self.license_tab, "授權"), ("audit_view", self.audit_tab, "稽核紀錄")):
+            if s.can(perm):
+                self.tabs.addTab(build(), name)
+
+    def select_tab(self, name):
+        for i in range(self.tabs.count()):
+            if self.tabs.tabText(i) == name:
+                self.tabs.setCurrentIndex(i)
 
     # ----- 帳號 -----
     def users_tab(self):
         w = QWidget()
         v = QVBoxLayout(w)
         row = QHBoxLayout()
-        for text, fn in (("＋ 新增職員", self.add_user), ("停用／啟用選取帳號", self.toggle_user)):
+        for text, fn in (("＋ 新增帳號", self.add_user), ("變更選取帳號的角色", self.change_role),
+                         ("停用／啟用選取帳號", self.toggle_user)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -39,22 +48,56 @@ class AdminPage(QWidget):
         v.addLayout(row)
         self.users = table(["帳號", "名稱", "角色", "狀態", "建立時間"])
         v.addWidget(self.users)
+        note = QLabel("角色：最高管理員（只有一個）＞ 管理員 ＞ 職員。\n"
+                      "管理員可以：核准延長、補核對並解除唯讀、撤銷已完成課堂、刪除老師、管理教室與時段、調整設定。\n"
+                      "只有最高管理員可以：管理帳號、匯入授權、查看稽核紀錄。最高管理員自己的操作不會出現在月報。")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        v.addWidget(note)
         self.load_users()
         return w
 
     def load_users(self):
         self.user_rows = admin.list_users(self.conn, self.get_session())
-        fill(self.users, [[u["username"], u["display_name"], "最高管理員" if u["role"] == "admin" else "職員",
+        fill(self.users, [[u["username"], u["display_name"], auth.ROLE_LABELS[u["role"]],
                            "啟用" if u["is_active"] else "停用", u["created_at"]] for u in self.user_rows])
+
+    @staticmethod
+    def role_combo(current="staff"):
+        c = QComboBox()
+        for r in auth.ASSIGNABLE_ROLES:
+            c.addItem(auth.ROLE_LABELS[r], r)
+        c.setCurrentIndex(max(0, c.findData(current)))
+        return c
 
     def add_user(self):
         pw = QLineEdit()
         pw.setEchoMode(QLineEdit.Password)
-        d = FormDialog("新增職員", [("u", "帳號", line()), ("n", "名稱", line()), ("p", "初始密碼（至少 8 字）", pw)], self)
-        if d.exec() == QDialog.Accepted and alerts.run(self, auth.create_staff, self.conn, self.get_session(),
+        role = self.role_combo()
+        d = FormDialog("新增帳號", [("u", "帳號", line()), ("n", "名稱", line()), ("r", "角色", role),
+                                   ("p", "初始密碼（至少 8 字）", pw)], self)
+        if d.exec() == QDialog.Accepted and alerts.run(self, auth.create_user, self.conn, self.get_session(),
                                                        d.text("u"), d.text("n") or d.text("u"), pw.text(),
-                                                       success="已新增職員")[0]:
+                                                       role.currentData(), success="已新增帳號")[0]:
             self.load_users()
+
+    def change_role(self):
+        r = self.users.currentRow()
+        if not 0 <= r < len(self.user_rows):
+            alerts.error(self, "請先在表格中選取一個帳號")
+            return
+        u = self.user_rows[r]
+        if u["role"] == "admin":
+            alerts.error(self, "最高管理員的角色不能變更")
+            return
+        role = self.role_combo(u["role"])
+        d = FormDialog(f"變更「{u['display_name']}」的角色", [("r", "角色", role)], self)
+        if d.exec() == QDialog.Accepted and role.currentData() != u["role"]:
+            if alerts.confirm_important(self, "變更角色", f"確定把「{u['display_name']}」改為"
+                                                         f"「{auth.ROLE_LABELS[role.currentData()]}」？"):
+                if alerts.run(self, auth.set_user_role, self.conn, self.get_session(), u["id"], role.currentData(),
+                              success="已變更角色")[0]:
+                    self.load_users()
 
     def toggle_user(self):
         r = self.users.currentRow()
@@ -153,10 +196,8 @@ class AdminPage(QWidget):
     def load_license(self):
         st = guard.status(self.conn)
         p = st.license.payload or {}
-        warn = st.license.warning(date.today())
         self.lic_label.setText(f"<b>{st.license.message}</b><br/>客戶：{p.get('customer', '—')}　"
-                               f"授權編號：{p.get('license_id', '—')}　到期日：{st.license.expiry_text}"
-                               + (f"<br/><span style='color:#d9822b'>{warn}</span>" if warn else ""))
+                               f"授權編號：{p.get('license_id', '—')}　到期日：{st.license.expiry_text}")
         r = lic.revocation_status(self.conn)
         self.crl_label.setText(
             f"撤銷清單網址：{r['url'] or '（未設定，不做線上撤銷檢查）'}<br/>"

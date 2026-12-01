@@ -38,7 +38,7 @@ class LeaveDialog(QDialog):
         form.addRow("得知方式", self.method)
         form.addRow("原因", self.reason)
         lay.addLayout(form)
-        note = QLabel("學生請假不延長到期日，須在期限內調課；老師請假可申請延長（需最高管理員核准）。\n"
+        note = QLabel("學生請假不延長到期日，須在期限內調課；老師請假可申請延長（需管理員以上核准）。\n"
                       "課堂開始後才登記的請假，需重新輸入密碼。")
         note.setObjectName("muted")
         note.setWordWrap(True)
@@ -226,5 +226,5 @@ class LessonDialog(QDialog):
         if not ok:
             return
         if alerts.run(self, leave.request_extension, self.conn, self.session, leave_request_id, reason, days=days,
-                      success="已送出申請，等待最高管理員核准")[0]:
+                      success="已送出申請，等待管理員以上核准")[0]:
             self.after()

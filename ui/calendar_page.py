@@ -1,12 +1,18 @@
-"""日曆：週檢視（時段 × 星期）與月檢視，可依老師、教室、樂器、學生篩選（需求 1）。"""
+"""日曆：日檢視（時段 × 教室／老師）、週檢視（時段 × 星期）與月檢視，可依老師、教室、樂器、學生篩選（需求 1）。
+
+表頭的分隔線可以用滑鼠拖曳調整欄寬、列高，會記在資料庫（每種檢視各自記住）。
+"""
+import json
+import sqlite3
 from calendar import monthrange
 from datetime import date, timedelta
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from scs.services import lessons, people
+from scs.db import get_setting, set_setting
+from scs.services import lessons, people, prefs as prefs_svc
 from ui.lesson_dialog import LessonDialog
 from ui.schedule_dialog import ScheduleDialog
 from ui.style import LESSON_COLORS
@@ -21,29 +27,44 @@ def lesson_state(r):
 
 
 class LessonChip(QPushButton):
-    def __init__(self, r, compact=False):
+    def __init__(self, r, compact=False, detail="full", font_px=12):
         st = lesson_state(r)
         marks = ("學✔" if r["student_in"] else "學☐") + ("師✔" if r["teacher_in"] else "師☐")
-        text = (f"{r['start_time']} {r['student']}" if compact else
-                f"{r['student']}｜{r['instrument']}{'一二三'[r['level'] - 1]}　{marks}\n{r['teacher']}・{r['room']}")
+        course = f"{r['instrument']}{'一二三'[r['level'] - 1]}"
+        if compact:
+            text = f"{r['start_time']} {r['student']}"
+        elif detail == "compact":
+            text = f"{r['student']}｜{course}"
+        else:
+            text = f"{r['student']}｜{course}　{marks}\n{r['teacher']}・{r['room']}"
         super().__init__(text)
         bg, fg = LESSON_COLORS[st]
         self.setStyleSheet(f"QPushButton{{background:{bg};color:{fg};text-align:left;padding:3px 6px;"
-                           f"border:1px solid {fg}55;border-radius:4px;font-size:12px;}}"
+                           f"border:1px solid {fg}55;border-radius:4px;font-size:{font_px}px;}}"
                            f"QPushButton:hover{{border:2px solid {fg};}}")
         self.setToolTip(f"{r['lesson_date']} {r['start_time']}–{lessons.slot_end(r['start_time'])}\n"
-                        f"{r['student']}／{r['teacher']}／{r['room']}\n狀態：{lessons.STATUS_LABELS[r['status']]}")
+                        f"{r['student']}／{r['teacher']}／{r['room']}\n"
+                        f"簽到：{marks}　狀態：{lessons.STATUS_LABELS[r['status']]}")
         self.lesson_id = r["id"]
 
 
 class CalendarPage(QWidget):
     changed = Signal()
+    MODES = (("日", "day"), ("週", "week"), ("月", "month"))
 
     def __init__(self, conn, get_session):
         super().__init__()
         self.conn, self.get_session = conn, get_session
+        self.prefs = prefs_svc.get_prefs(conn)
         self.anchor = date.today()
-        self.mode = "week"
+        self.mode = self.prefs["default_view"]
+        self.drawing = False
+        self.columns = []          # 日檢視目前的欄（教室或老師）
+        self.layout_cache = {}     # 拖曳中先記在記憶體，停止拖曳 0.5 秒後才寫入資料庫
+        self.save_timer = QTimer(self)
+        self.save_timer.setSingleShot(True)
+        self.save_timer.setInterval(500)
+        self.save_timer.timeout.connect(self.flush_layout)
         lay = QVBoxLayout(self)
 
         bar = QHBoxLayout()
@@ -56,13 +77,25 @@ class CalendarPage(QWidget):
         bar.addWidget(self.title)
         bar.addStretch()
         self.mode_group = QButtonGroup(self)
-        for text, m in (("週", "week"), ("月", "month")):
+        self.mode_buttons = {}
+        for text, m in self.MODES:
             b = QPushButton(text)
             b.setCheckable(True)
-            b.setChecked(m == self.mode)
             b.clicked.connect(lambda _=False, m=m: self.set_mode(m))
             self.mode_group.addButton(b)
+            self.mode_buttons[m] = b
             bar.addWidget(b)
+        self.day_cols = QComboBox()
+        self.day_cols.addItem("依教室", "room")
+        self.day_cols.addItem("依老師", "teacher")
+        self.day_cols.setCurrentIndex(max(0, self.day_cols.findData(self.prefs["day_columns"])))
+        self.day_cols.currentIndexChanged.connect(self.refresh)
+        self.day_cols.setToolTip("日檢視的欄位")
+        bar.addWidget(self.day_cols)
+        reset = QPushButton("重設欄寬")
+        reset.setToolTip("恢復這個檢視的欄寬與列高")
+        reset.clicked.connect(self.reset_layout)
+        bar.addWidget(reset)
         add = QPushButton("＋ 新增課堂")
         add.setProperty("kind", "primary")
         add.clicked.connect(lambda: self.new_lesson())
@@ -77,12 +110,9 @@ class CalendarPage(QWidget):
                          ("學生", self.f_student)):
             filt.addWidget(QLabel(label))
             filt.addWidget(w)
-        legend = QLabel("　".join(f"<span style='background:{LESSON_COLORS[k][0]};color:{LESSON_COLORS[k][1]};"
-                                  f"padding:2px 6px'>{v}</span>" for k, v in
-                                  (("scheduled", "已排定"), ("partial", "一方已到"), ("completed", "已完成"),
-                                   ("leave", "請假"), ("absent", "缺席"))))
+        self.legend = QLabel()
         filt.addStretch()
-        filt.addWidget(legend)
+        filt.addWidget(self.legend)
         lay.addLayout(filt)
         self.f_student.textChanged.connect(self.refresh)
         for w in (self.f_teacher, self.f_room, self.f_instr):
@@ -92,10 +122,19 @@ class CalendarPage(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.cellDoubleClicked.connect(self.cell_double_clicked)
+        hh, vh = self.table.horizontalHeader(), self.table.verticalHeader()
+        hh.setSectionResizeMode(QHeaderView.Interactive)     # 可拖曳欄寬
+        vh.setSectionResizeMode(QHeaderView.Interactive)     # 可拖曳列高
+        hh.setStretchLastSection(True)
+        hh.setMinimumSectionSize(60)
+        vh.setMinimumSectionSize(24)
+        hh.sectionResized.connect(self.col_resized)
+        vh.sectionResized.connect(self.row_resized)
+        hh.sectionDoubleClicked.connect(self.header_double_clicked)
         lay.addWidget(self.table)
-        hint = QLabel("點課堂方塊可簽到／請假／調課；週檢視雙擊空白格可在該時段新增課堂；月檢視雙擊日期切到該週。")
-        hint.setObjectName("muted")
-        lay.addWidget(hint)
+        self.hint = QLabel()
+        self.hint.setObjectName("muted")
+        lay.addWidget(self.hint)
         self.reload_filters()
 
     # ----- 篩選 -----
@@ -112,6 +151,10 @@ class CalendarPage(QWidget):
         fill(self.f_teacher, [(t["name"], t["id"]) for t in people.list_teachers(self.conn)])
         fill(self.f_room, [(r["name"], r["id"]) for r in people.list_rooms(self.conn)])
         fill(self.f_instr, [(r["name"], r["id"]) for r in self.conn.execute("SELECT * FROM instruments ORDER BY id")])
+        self.legend.setText("　".join(f"<span style='background:{LESSON_COLORS[k][0]};color:{LESSON_COLORS[k][1]};"
+                                      f"padding:2px 6px'>{v}</span>" for k, v in
+                                      (("scheduled", "已排定"), ("partial", "一方已到"), ("completed", "已完成"),
+                                       ("leave", "請假"), ("absent", "缺席"))))
         self.refresh()
 
     def query(self, start, end):
@@ -121,8 +164,10 @@ class CalendarPage(QWidget):
         return [r for r in rows if kw in r["student"]] if kw else rows
 
     # ----- 導覽 -----
-    def set_mode(self, m):
+    def set_mode(self, m, day=None):
         self.mode = m
+        if day is not None:
+            self.anchor = day
         self.refresh()
 
     def today(self):
@@ -130,7 +175,9 @@ class CalendarPage(QWidget):
         self.refresh()
 
     def shift(self, n):
-        if self.mode == "week":
+        if self.mode == "day":
+            self.anchor += timedelta(days=n)
+        elif self.mode == "week":
             self.anchor += timedelta(weeks=n)
         else:
             y, m = self.anchor.year, self.anchor.month + n
@@ -139,32 +186,123 @@ class CalendarPage(QWidget):
         self.refresh()
 
     def refresh(self):
-        (self.draw_week if self.mode == "week" else self.draw_month)()
+        for m, b in self.mode_buttons.items():
+            b.setChecked(m == self.mode)
+        self.day_cols.setVisible(self.mode == "day")
+        self.hint.setText({
+            "day": "點課堂方塊可簽到／請假／調課；雙擊空白格可在該時段（該教室）新增課堂。拖曳表頭分隔線可調整欄寬與列高。",
+            "week": "點課堂方塊可簽到／請假／調課；雙擊空白格新增課堂；雙擊上方日期切到日檢視。拖曳表頭分隔線可調整欄寬與列高。",
+            "month": "點課堂方塊可簽到／請假／調課；雙擊日期切到該天的日檢視。拖曳表頭分隔線可調整欄寬與列高。",
+        }[self.mode])
+        self.drawing = True
+        try:
+            {"day": self.draw_day, "week": self.draw_week, "month": self.draw_month}[self.mode]()
+            self.apply_layout()
+        finally:
+            self.drawing = False
 
-    # ----- 週檢視 -----
-    def week_days(self):
-        mon = self.anchor - timedelta(days=self.anchor.weekday())
-        return [mon + timedelta(days=i) for i in range(7)]
+    # ----- 欄寬／列高（可拖曳並記住） -----
+    def layout_key(self):
+        return f"calendar.layout.{self.mode}" + (f".{self.day_cols.currentData()}" if self.mode == "day" else "")
 
-    def draw_week(self):
-        days = self.week_days()
-        sl = lessons.slots(self.conn)
-        self.title.setText(f"{days[0].isoformat()} ～ {days[-1].isoformat()}")
+    def load_layout(self):
+        key = self.layout_key()
+        if key not in self.layout_cache:
+            try:
+                self.layout_cache[key] = json.loads(get_setting(self.conn, key, "{}"))
+            except ValueError:
+                self.layout_cache[key] = {}
+        return self.layout_cache[key]
+
+    def save_layout(self, data):
+        self.layout_cache[self.layout_key()] = data
+        self.save_timer.start()
+
+    def flush_layout(self):
+        self.save_timer.stop()
+        try:
+            for key, data in self.layout_cache.items():
+                set_setting(self.conn, key, json.dumps(data))
+        except sqlite3.ProgrammingError:      # 資料庫已關閉（程式結束中）
+            pass
+
+    def hideEvent(self, ev):
+        if self.save_timer.isActive():
+            self.flush_layout()
+        super().hideEvent(ev)
+
+    def apply_layout(self):
         t = self.table
-        t.clear()
-        t.setRowCount(len(sl))
-        t.setColumnCount(7)
-        t.setHorizontalHeaderLabels([f"{d.month}/{d.day}（{WEEKDAYS[i]}）" + ("　今天" if d == date.today() else "")
-                                     for i, d in enumerate(days)])
-        t.setVerticalHeaderLabels([f"{s}\n{lessons.slot_end(s)}" for s in sl])
-        t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        cells = {}
-        for r in self.query(days[0], days[-1]):
-            cells.setdefault((r["start_time"], r["lesson_date"]), []).append(r)
-        for ri, s in enumerate(sl):
+        saved = self.load_layout()
+        self.fit_columns()
+        rows = saved.get("rows", {})
+        for r in range(t.rowCount()):
+            if str(r) in rows:
+                t.setRowHeight(r, rows[str(r)])
+
+    def fit_columns(self):
+        """沒拖曳過的欄平均分配剩下的寬度；拖曳過的欄維持記住的寬度。"""
+        t = self.table
+        cols = self.load_layout().get("cols", {})
+        n = t.columnCount()
+        avail = t.viewport().width() or 900
+        fixed = sum(w for c, w in cols.items() if int(c) < n)
+        free = [c for c in range(n) if str(c) not in cols]
+        each = max(90, (avail - fixed) // max(1, len(free))) if free else 0
+        was = self.drawing
+        self.drawing = True
+        for c in range(n):
+            t.setColumnWidth(c, cols.get(str(c), each))
+        self.drawing = was
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        QTimer.singleShot(0, self.fit_columns)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        QTimer.singleShot(0, self.fit_columns)
+
+    def col_resized(self, index, _old, new):
+        if self.drawing or index == self.table.columnCount() - 1:   # 最後一欄自動填滿，不記錄
+            return
+        data = self.load_layout()
+        data.setdefault("cols", {})[str(index)] = new
+        self.save_layout(data)
+
+    def row_resized(self, index, _old, new):
+        if self.drawing:
+            return
+        data = self.load_layout()
+        if self.mode == "month":      # 月檢視：拖一列，所有週一起變
+            data["rows"] = {str(r): new for r in range(self.table.rowCount())}
+            self.drawing = True
+            for r in range(self.table.rowCount()):
+                self.table.setRowHeight(r, new)
+            self.drawing = False
+        else:
+            data.setdefault("rows", {})[str(index)] = new
+        self.save_layout(data)
+
+    def reset_layout(self):
+        self.save_layout({})
+        self.flush_layout()
+        self.refresh()
+
+    # ----- 共用：時段 × 欄 的格子 -----
+    def chip(self, r, compact=False):
+        c = LessonChip(r, compact, self.prefs["chip_detail"], max(10, self.prefs["font_size"] - 2))
+        c.clicked.connect(lambda _=False, lid=r["id"]: self.open_lesson(lid))
+        return c
+
+    def fill_grid(self, sl, ncols, cells):
+        """cells：{(row, col): [lesson, ...]}"""
+        t = self.table
+        per_chip = 46 if self.prefs["chip_detail"] == "full" else 30
+        for ri in range(len(sl)):
             most = 1
-            for ci, d in enumerate(days):
-                rs = cells.get((s, d.isoformat()), [])
+            for ci in range(ncols):
+                rs = cells.get((ri, ci), [])
                 if not rs:
                     continue
                 most = max(most, len(rs))
@@ -173,11 +311,66 @@ class CalendarPage(QWidget):
                 v.setContentsMargins(2, 2, 2, 2)
                 v.setSpacing(2)
                 for r in rs:
-                    chip = LessonChip(r)
-                    chip.clicked.connect(lambda _=False, lid=r["id"]: self.open_lesson(lid))
-                    v.addWidget(chip)
+                    v.addWidget(self.chip(r))
                 t.setCellWidget(ri, ci, w)
-            t.setRowHeight(ri, max(48, 46 * most + 6))
+            t.setRowHeight(ri, max(self.prefs["week_row_height"], per_chip * most + 6))
+
+    # ----- 日檢視 -----
+    def draw_day(self):
+        d = self.anchor
+        sl = lessons.slots(self.conn)
+        by = self.day_cols.currentData()
+        self.title.setText(f"{d.isoformat()}（{WEEKDAYS[d.weekday()]}）" + ("　今天" if d == date.today() else ""))
+        rows = self.query(d, d)
+        if by == "room":
+            cols = [(r["id"], r["name"]) for r in people.list_rooms(self.conn)
+                    if self.f_room.currentData() in (None, r["id"])]
+            key = "room_id"
+        else:
+            cols = [(t["id"], t["name"]) for t in people.list_teachers(self.conn)
+                    if self.f_teacher.currentData() in (None, t["id"])]
+            key = "teacher_id"
+        known = {c[0] for c in cols}
+        for r in rows:                  # 已封存的教室／老師仍有課時也要顯示
+            if r[key] not in known:
+                cols.append((r[key], r["room"] if by == "room" else r["teacher"]))
+                known.add(r[key])
+        self.columns = cols
+        index = {cid: i for i, (cid, _) in enumerate(cols)}
+        t = self.table
+        t.clear()
+        t.setRowCount(len(sl))
+        t.setColumnCount(max(1, len(cols)))
+        t.setHorizontalHeaderLabels([name for _, name in cols] or ["（沒有教室）" if by == "room" else "（沒有老師）"])
+        t.setVerticalHeaderLabels([f"{s}\n{lessons.slot_end(s)}" for s in sl])
+        cells = {}
+        for r in rows:
+            if r["start_time"] in sl:
+                cells.setdefault((sl.index(r["start_time"]), index[r[key]]), []).append(r)
+        self.fill_grid(sl, len(cols), cells)
+
+    # ----- 週檢視 -----
+    def week_days(self):
+        mon = self.anchor - timedelta(days=self.anchor.weekday())
+        return [mon + timedelta(days=i) for i in range(self.prefs["week_days"])]
+
+    def draw_week(self):
+        days = self.week_days()
+        sl = lessons.slots(self.conn)
+        self.title.setText(f"{days[0].isoformat()} ～ {days[-1].isoformat()}")
+        t = self.table
+        t.clear()
+        t.setRowCount(len(sl))
+        t.setColumnCount(len(days))
+        t.setHorizontalHeaderLabels([f"{d.month}/{d.day}（{WEEKDAYS[d.weekday()]}）" + ("　今天" if d == date.today() else "")
+                                     for d in days])
+        t.setVerticalHeaderLabels([f"{s}\n{lessons.slot_end(s)}" for s in sl])
+        cells = {}
+        for r in self.query(days[0], days[-1]):
+            d = date.fromisoformat(r["lesson_date"])
+            if r["start_time"] in sl and d in days:
+                cells.setdefault((sl.index(r["start_time"]), days.index(d)), []).append(r)
+        self.fill_grid(sl, len(days), cells)
 
     # ----- 月檢視 -----
     def draw_month(self):
@@ -196,7 +389,7 @@ class CalendarPage(QWidget):
         t.setColumnCount(7)
         t.setHorizontalHeaderLabels([f"週{w}" for w in WEEKDAYS])
         t.setVerticalHeaderLabels([""] * weeks)
-        t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        limit = self.prefs["month_max_chips"]
         self.month_cells = {}
         for i in range(weeks * 7):
             d = start + timedelta(days=i)
@@ -211,37 +404,42 @@ class CalendarPage(QWidget):
             if d == date.today():
                 head.setText(f"<b style='color:#2f6fb0'>{d.day}　今天</b>" + (f"　{len(rs)} 堂" if rs else ""))
             v.addWidget(head)
-            for r in rs[:4]:
-                chip = LessonChip(r, compact=True)
-                chip.clicked.connect(lambda _=False, lid=r["id"]: self.open_lesson(lid))
-                v.addWidget(chip)
-            if len(rs) > 4:
-                v.addWidget(QLabel(f"…還有 {len(rs) - 4} 堂（雙擊看週檢視）"))
+            for r in rs[:limit]:
+                v.addWidget(self.chip(r, compact=True))
+            if len(rs) > limit:
+                v.addWidget(QLabel(f"…還有 {len(rs) - limit} 堂（雙擊看當天）"))
             v.addStretch()
             t.setCellWidget(i // 7, i % 7, w)
             self.month_cells[(i // 7, i % 7)] = d
         for r in range(weeks):
-            t.setRowHeight(r, 150)
+            t.setRowHeight(r, self.prefs["month_row_height"])
 
     # ----- 動作 -----
-    def cell_double_clicked(self, row, col):
-        if self.mode == "month":
-            self.anchor = self.month_cells[(row, col)]
-            self.mode = "week"
-            for b in self.mode_group.buttons():
-                b.setChecked(b.text() == "週")
-            self.refresh()
-        else:
-            self.new_lesson(self.week_days()[col], lessons.slots(self.conn)[row])
+    def header_double_clicked(self, col):
+        if self.mode == "week":
+            self.set_mode("day", self.week_days()[col])
 
-    def new_lesson(self, day=None, slot=None):
+    def cell_double_clicked(self, row, col):
+        sl = lessons.slots(self.conn)
+        if self.mode == "month":
+            self.set_mode("day", self.month_cells[(row, col)])
+        elif self.mode == "week":
+            self.new_lesson(self.week_days()[col], sl[row])
+        else:
+            room = None
+            if self.day_cols.currentData() == "room" and col < len(self.columns):
+                room = self.columns[col][0]
+            self.new_lesson(self.anchor, sl[row], room)
+
+    def new_lesson(self, day=None, slot=None, room_id=None):
         from ui import alerts
         from ui.dashboard import setup_missing
         missing = setup_missing(self.conn)
         if missing:
             alerts.error(self, "還不能排課，請先完成：\n" + "\n".join("・" + m for m in missing), "尚未完成基本設定")
             return
-        d = ScheduleDialog(self.conn, self.get_session(), "new", day=day, slot=slot, parent=self)
+        d = ScheduleDialog(self.conn, self.get_session(), "new", day=day or (self.anchor if self.mode == "day" else None),
+                           slot=slot, parent=self, room_id=room_id)
         if d.exec():
             self.refresh()
             self.changed.emit()

@@ -15,12 +15,19 @@ STAFF_PERMS = frozenset({
     "payment_create", "extension_request",
     "review_sign", "report_export",
 })
-ADMIN_ONLY_PERMS = frozenset({
+# 管理員（第二級）：日常營運上需要主管決定的事
+MANAGER_PERMS = frozenset({
     "teacher_archive", "attendance_revoke_completed", "extension_decide",
-    "user_manage", "audit_view", "settings", "unlock", "license_import",
-    "room_manage", "course_manage",
+    "settings", "display_settings", "unlock", "room_manage", "course_manage",
 })
-ROLE_PERMS = {"staff": STAFF_PERMS, "admin": STAFF_PERMS | ADMIN_ONLY_PERMS}
+# 只有最高管理員（root）：帳號、授權、稽核紀錄
+ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import"})
+ADMIN_ONLY_PERMS = MANAGER_PERMS | ROOT_ONLY_PERMS   # 舊名稱，保留相容
+ROLE_PERMS = {"staff": STAFF_PERMS, "manager": STAFF_PERMS | MANAGER_PERMS,
+              "admin": STAFF_PERMS | MANAGER_PERMS | ROOT_ONLY_PERMS}
+# 資料庫裡最高管理員的角色值仍是 'admin'
+ROLE_LABELS = {"admin": "最高管理員", "manager": "管理員", "staff": "職員"}
+ASSIGNABLE_ROLES = ("manager", "staff")
 
 
 @dataclass(frozen=True)
@@ -32,7 +39,12 @@ class Session:
 
     @property
     def is_admin(self):
+        """是否為最高管理員（root）。"""
         return self.role == "admin"
+
+    @property
+    def role_label(self):
+        return ROLE_LABELS[self.role]
 
     def can(self, perm):
         return perm in ROLE_PERMS[self.role]
@@ -42,7 +54,7 @@ def require(session, perm):
     if session is None:
         raise AuthError("請先登入")
     if not session.can(perm):
-        raise PermissionDenied("此操作僅限最高管理員")
+        raise PermissionDenied("此操作僅限最高管理員" if perm in ROOT_ONLY_PERMS else "此操作僅限管理員以上")
 
 
 def has_admin(conn):
@@ -56,9 +68,31 @@ def create_admin(conn, username, display_name, password, now=None):
     return _insert_user(conn, None, username, display_name, password, "admin", now)
 
 
-def create_staff(conn, session, username, display_name, password, now=None):
+def create_user(conn, session, username, display_name, password, role="staff", now=None):
+    """最高管理員建立「管理員」或「職員」帳號。"""
     require(session, "user_manage")
-    return _insert_user(conn, session.user_id, username, display_name, password, "staff", now)
+    if role not in ASSIGNABLE_ROLES:
+        raise ValidationError("角色只能是管理員或職員")
+    return _insert_user(conn, session.user_id, username, display_name, password, role, now)
+
+
+def create_staff(conn, session, username, display_name, password, now=None):
+    return create_user(conn, session, username, display_name, password, "staff", now)
+
+
+def set_user_role(conn, session, user_id, role, now=None):
+    require(session, "user_manage")
+    if role not in ASSIGNABLE_ROLES:
+        raise ValidationError("角色只能是管理員或職員")
+    row = conn.execute("SELECT role, display_name FROM users WHERE id = ?", (user_id,)).fetchone()
+    if row is None:
+        raise ValidationError("找不到這個帳號")
+    if row["role"] == "admin":
+        raise ValidationError("最高管理員的角色不能變更")
+    with transaction(conn):
+        conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+        audit.log(conn, session.user_id, "user.role", "user", user_id, before={"role": row["role"]},
+                  after={"role": role}, now=now)
 
 
 def _insert_user(conn, actor_id, username, display_name, password, role, now):
@@ -73,10 +107,9 @@ def _insert_user(conn, actor_id, username, display_name, password, role, now):
             "INSERT INTO users(username, display_name, password_hash, role, created_at) VALUES (?,?,?,?,?)",
             (username, display_name, pw, role, clock.ts(now or clock.now())),
         )
-        role_name = "最高管理員" if role == "admin" else "職員"
         audit.log(conn, actor_id, "user.create", "user", cur.lastrowid,
                   after={"username": username, "role": role},
-                  summary=f"建立{role_name}帳號：{display_name}", now=now)
+                  summary=f"建立{ROLE_LABELS[role]}帳號：{display_name}", now=now)
     return cur.lastrowid
 
 
