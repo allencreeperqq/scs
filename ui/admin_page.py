@@ -4,7 +4,7 @@
 """
 from pathlib import Path
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from scs import audit, auth, guard, license as lic
@@ -208,9 +208,133 @@ class AdminPage(QWidget):
                       "不會上傳任何資料。授權到期或被撤銷後系統進入唯讀模式：資料仍可檢視與匯出，但不能新增或修改。")
         note.setWordWrap(True)
         v.addWidget(note)
+
+        # ----- 程式更新（不必重新安裝） -----
+        up = QFrame()
+        up.setObjectName("card")
+        uv = QVBoxLayout(up)
+        uv.addWidget(QLabel("<b style='font-size:16px'>程式更新</b>"))
+        self.update_label = QLabel()
+        self.update_label.setWordWrap(True)
+        uv.addWidget(self.update_label)
+        urow = QHBoxLayout()
+        ub = QPushButton("匯入更新包…")
+        ub.setProperty("kind", "primary")
+        ub.clicked.connect(self.import_update)
+        urow.addWidget(ub)
+        rb = QPushButton("回復到安裝時的版本")
+        rb.clicked.connect(self.rollback_update)
+        urow.addWidget(rb)
+        urow.addStretch()
+        uv.addLayout(urow)
+        un = QLabel("到 GitHub 的 Releases 頁面下載「DreamON-Update-版本.scsupd」，在這裡匯入即可更新，不必重新安裝。"
+                    "更新前會自動備份資料庫；匯入後程式會重新開啟。只接受開發端簽章的更新包。"
+                    "若更新需要新版執行環境，會提示改用完整安裝檔。")
+        un.setObjectName("muted")
+        un.setWordWrap(True)
+        uv.addWidget(un)
+        v.addWidget(up)
         v.addStretch()
         self.load_license()
+        self.load_update_info()
         return w
+
+    # ----- 程式更新 -----
+    @staticmethod
+    def updates_home():
+        """更新包解開的位置：和啟動器找的位置一致（預設資料夾）。"""
+        from app import DEFAULT_DB
+        return Path(DEFAULT_DB).parent
+
+    def load_update_info(self):
+        import scs
+        from scs import updater
+        src = {"bundled": "安裝版", "update": "更新包", "dev": "開發模式（直接執行原始碼）"}[updater.code_source()]
+        rt = updater.runtime_version()
+        lines = [f"目前版本：<b>{scs.__version__}</b>（{src}）　執行環境：{rt if rt is not None else '—'}"]
+        try:
+            ups = updater.installed_updates(self.updates_home())
+        except OSError:
+            ups = []
+        if ups:
+            lines.append("已匯入的更新包：" + "、".join(v for v, _, _ in ups))
+        self.update_label.setText("<br/>".join(lines))
+
+    def import_update(self):
+        import scs
+        from scs import updater
+        from scs.license_key import PUBLIC_KEY_B64
+        rt = updater.runtime_version()
+        if rt is None:
+            alerts.error(self, "目前是開發模式（直接執行原始碼），請在安裝版裡匯入更新包。")
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "選擇更新包", str(Path.home() / "Downloads"),
+                                              f"更新包 (*{updater.SUFFIX});;所有檔案 (*)")
+        if not path:
+            return
+        try:
+            m = updater.verify_package(path, PUBLIC_KEY_B64, scs.__version__, rt)
+        except updater.UpdateError as e:
+            alerts.error(self, e, "無法使用這個更新包")
+            return
+        if not alerts.confirm_important(self, "程式更新", f"從 {scs.__version__} 更新到 {m['version']}？",
+                                        f"發布時間：{m.get('created_at', '')}\n{m.get('notes') or ''}\n\n"
+                                        "更新前會先備份資料庫，完成後程式會重新開啟。"):
+            return
+        from ui.history import db_path
+        backup = None
+        src_db = db_path(self.conn)
+        if src_db:
+            import sqlite3
+            from datetime import datetime
+            bdir = src_db.parent / "backups"
+            bdir.mkdir(parents=True, exist_ok=True)
+            backup = bdir / f"{src_db.stem}_更新前_{scs.__version__}_到_{m['version']}_{datetime.now():%Y%m%d-%H%M%S}.db"
+            dst = sqlite3.connect(str(backup))
+            self.conn.backup(dst)
+            dst.close()
+        try:
+            updater.apply_package(path, self.updates_home(), PUBLIC_KEY_B64, scs.__version__, rt)
+        except (updater.UpdateError, OSError) as e:
+            alerts.error(self, e, "更新失敗")
+            return
+        from scs.db import transaction
+        with transaction(self.conn):
+            audit.log(self.conn, self.get_session().user_id, "app.update",
+                      after={"from": scs.__version__, "to": m["version"], "backup": str(backup) if backup else None},
+                      summary=f"程式更新：{scs.__version__} → {m['version']}")
+        self.load_update_info()
+        if alerts.confirm(self, "更新完成", f"已更新到 {m['version']}，需要重新開啟程式才會生效。現在重新開啟？",
+                          f"資料庫備份：{backup}" if backup else None):
+            self.restart()
+
+    def rollback_update(self):
+        from scs import updater
+        if updater.runtime_version() is None:
+            alerts.error(self, "目前是開發模式，沒有可回復的更新包。")
+            return
+        ups = updater.installed_updates(self.updates_home())
+        if not ups:
+            alerts.info(self, "目前沒有匯入任何更新包，已經是安裝時的版本")
+            return
+        if alerts.confirm_important(self, "回復到安裝時的版本",
+                                    "移除所有已匯入的更新包（" + "、".join(v for v, _, _ in ups) + "），回到安裝時的版本？",
+                                    "資料庫不會被刪除；若新版本曾升級資料庫結構，舊版本仍可讀取（只新增欄位）。"):
+            updater.remove_updates(self.updates_home())
+            from scs.db import transaction
+            with transaction(self.conn):
+                audit.log(self.conn, self.get_session().user_id, "app.rollback",
+                          after={"removed": [v for v, _, _ in ups]}, summary="程式回復到安裝時的版本")
+            self.load_update_info()
+            if alerts.confirm(self, "已移除更新包", "需要重新開啟程式才會生效。現在重新開啟？"):
+                self.restart()
+
+    def restart(self):
+        import sys
+        from PySide6.QtCore import QProcess
+        from PySide6.QtWidgets import QApplication
+        QProcess.startDetached(sys.executable, sys.argv[1:])
+        QApplication.quit()
 
     def load_license(self):
         st = guard.status(self.conn)

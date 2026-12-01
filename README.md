@@ -1,4 +1,4 @@
-# 音樂教室上課點名系統
+# DreamON Class system（音樂教室上課點名系統）
 
 規劃文件：[docs/系統規劃.md](docs/系統規劃.md)　修改紀錄：[CHANGELOG.md](CHANGELOG.md)
 
@@ -13,7 +13,8 @@
 | 團室租借（練團室、租借者姓名電話、是否來練）、交接事項、報表剩餘堂數、每月自動匯出總表到 history | ✅ v0.3 |
 | 模擬資料（1000 位學生、20 位老師、兩個月紀錄，開始選單「模擬資料」捷徑或 `--simulate`） | ✅ v0.3 |
 | 報表列印選項、老師顏色外框、同時段方塊重疊、今天標示、學生「休」、午夜模式、新增學生提醒、Enter 確定 | ✅ v0.4 |
-| 開發端授權工具視窗版（`license_app/scs-license`，應用程式選單「SCS 授權工具」） | ✅ v0.4 |
+| 開發端授權工具視窗版（`license_app/dreamon-license`，應用程式選單「DreamON 授權工具」） | ✅ v0.4 |
+| 程式更新包（不必重新安裝，從「系統管理 → 授權」匯入）、改名 DreamON Class system、新圖示 | ✅ v0.5 |
 | 資料移植模板 `templates/` | ⏳ 移植時提供 |
 | Windows 安裝檔（PyInstaller ＋ Inno Setup，GitHub Actions 自動建置） | ✅ 試作版 |
 | 資料庫整庫加密（SQLCipher）、程式碼簽章 | ⏳ 交付前處理 |
@@ -22,13 +23,34 @@
 
 ### Windows 11：用安裝檔（門市與測試用）
 
-1. 下載 `SCS-Setup-<版本>.exe`（GitHub 專案的 **Releases** 頁面，見下方「產生安裝檔」）
+1. 下載 `DreamON-Setup-<版本>.exe`（GitHub 專案的 **Releases** 頁面，見下方「產生安裝檔」）
 2. 直接執行。不需要系統管理員權限，會安裝到 `%LOCALAPPDATA%\Programs\SCS`，並建立開始功能表與桌面捷徑
 3. 安裝檔目前沒有程式碼簽章，Windows 可能顯示「Windows 已保護您的電腦」：按 **其他資訊 → 仍要執行**
 4. 第一次開啟時設定最高管理員，然後到「系統管理 → 授權 → 匯入授權檔」
 
 資料庫在 `%LOCALAPPDATA%\SCS\scs.db`，錯誤紀錄在同一個資料夾的 `error.log`。
 **升級新版直接執行新的安裝檔即可；解除安裝也不會刪除資料庫。**
+
+### 更新程式（不必重新安裝，v0.5.0 起）
+
+1. 到 GitHub 專案的 **Releases** 頁面下載 `DreamON-Update-<版本>.scsupd`（幾百 KB）
+2. 用最高管理員登入，到 **系統管理 → 授權 → 程式更新 → 匯入更新包…**，選剛下載的檔案
+3. 確認後會先自動備份資料庫（`%LOCALAPPDATA%\SCS\backups\`），再套用更新，程式重新開啟後就是新版本
+
+- 只接受開發端私鑰簽章的更新包；檔案被改過、版本比目前舊都會被拒絕
+- 每次啟動都會再驗證一次，更新的檔案若被改過或無法執行，會自動退回安裝時的版本
+- 「回復到安裝時的版本」可移除所有更新包
+- 若更新需要新的執行環境（換了 Python／Qt 版本），會提示改下載完整安裝檔 `DreamON-Setup-<版本>.exe`
+
+**開發端發布更新包**（私鑰只在開發機）：
+
+```bash
+.venv/bin/python tools/make_update.py --notes "這次更新的說明"
+```
+
+```bash
+gh release upload v<版本> dist/DreamON-Update-<版本>.scsupd
+```
 
 ### 產生安裝檔
 
@@ -41,7 +63,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-約 10 分鐘後，GitHub 專案的 **Releases** 頁面就會出現 `SCS-Setup-0.1.0.exe`，任何電腦登入 GitHub 後都可以下載。
+約 10 分鐘後，GitHub 專案的 **Releases** 頁面就會出現 `DreamON-Setup-0.1.0.exe`，任何電腦登入 GitHub 後都可以下載。
 也可以在 **Actions → Windows 安裝檔 → Run workflow** 只建置不發布，安裝檔在該次執行的 Artifacts。
 版本號在 `scs/__init__.py` 的 `__version__`，發布新版前記得一起改。
 
@@ -53,7 +75,7 @@ winget install JRSoftware.InnoSetup
 powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 ```
 
-產出 `dist\SCS-Setup-<版本>.exe`。打包前會先跑自動測試；只打包 `app.py` 用到的程式，
+產出 `dist\DreamON-Setup-<版本>.exe`。打包前會先跑自動測試；只打包 `app.py` 用到的程式，
 `tools\`（授權簽發工具）不會被包進安裝檔，腳本也會檢查這點。
 
 ### Windows 11：直接用 Python 執行（開發用）
@@ -124,11 +146,11 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 
 ## 授權（開發端）
 
-**視窗版（推薦）**：應用程式選單「SCS 授權工具」，或執行 `license_app/scs-license`。
+**視窗版（推薦）**：應用程式選單「DreamON 授權工具」，或執行 `license_app/dreamon-license`。
 可看到每份授權「有效到何時」、簽發、撤銷、產生撤銷清單、檢查授權檔。重新打包：
 
 ```bash
-.venv/bin/pyinstaller --noconfirm --onefile --windowed --name scs-license --paths . --hidden-import scs.license --hidden-import scs.license_key --distpath license_app tools/license_gui.py
+.venv/bin/pyinstaller --noconfirm --onefile --windowed --name dreamon-license --add-data "$PWD/ui/assets/scs.png:ui/assets" --paths . --hidden-import scs.license --hidden-import scs.license_key --distpath license_app tools/license_gui.py
 ```
 
 **指令版**：

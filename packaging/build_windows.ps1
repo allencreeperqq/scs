@@ -1,4 +1,4 @@
-﻿# 在 Windows 上產生安裝檔 dist\SCS-Setup-<版本>.exe
+﻿# 在 Windows 上產生安裝檔 dist\DreamON-Setup-<版本>.exe
 #
 # 需要：Python 3.12 或 3.13（python.org 安裝，勾選 Add to PATH）、Inno Setup 6
 #   winget install Python.Python.3.13
@@ -37,7 +37,10 @@ if (-not $SkipTests) {
 Step "PyInstaller 打包 → dist\SCS"
 if (Test-Path "dist\SCS") { Remove-Item -Recurse -Force "dist\SCS" }
 & $Py -m PyInstaller --noconfirm --clean packaging\scs.spec; Check "PyInstaller"
-if (Test-Path "dist\SCS\_internal\tools") { throw "打包結果含有 tools\（授權工具），停止" }
+foreach ($bad in "dist\SCS\_internal\tools", "dist\SCS\_internal\code\tools", "dist\SCS\_internal\code\tests") {
+    if (Test-Path $bad) { throw "打包結果含有 $bad（授權工具／測試），停止" }
+}
+if (-not (Test-Path "dist\SCS\_internal\code\scs\updater.py")) { throw "打包結果缺少程式碼資料夾 _internal\code" }
 
 Step "準備繁體中文安裝畫面（Inno Setup 內建優先，沒有才下載）"
 $Isl = "packaging\ChineseTraditional.isl"
@@ -58,9 +61,9 @@ $Iscc = @(
 if (-not $Iscc) { throw "找不到 Inno Setup（ISCC.exe）。請先執行：winget install JRSoftware.InnoSetup" }
 & $Iscc "/DAppVersion=$Version" "packaging\installer.iss"; Check "Inno Setup"
 
-$Out = "dist\SCS-Setup-$Version.exe"
+$Out = "dist\DreamON-Setup-$Version.exe"
 $Hash = (Get-FileHash $Out -Algorithm SHA256).Hash
 Step "完成：$Out"
 Write-Host "大小：$([math]::Round((Get-Item $Out).Length / 1MB, 1)) MB"
 Write-Host "SHA256：$Hash"
-Set-Content -Path "$Out.sha256" -Value "$Hash  SCS-Setup-$Version.exe" -Encoding ascii
+Set-Content -Path "$Out.sha256" -Value "$Hash  DreamON-Setup-$Version.exe" -Encoding ascii

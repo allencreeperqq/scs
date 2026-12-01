@@ -7,20 +7,21 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
-#define AppName "音樂教室點名系統"
+#define AppName "DreamON Class system"
+#define OldAppName "音樂教室點名系統"
 
 [Setup]
 AppId={{8C1B7E2A-4F7D-4E7B-9C51-5A3D2E6B9F10}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=SCS
+AppPublisher=DreamON
 DefaultDirName={localappdata}\Programs\SCS
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=SCS-Setup-{#AppVersion}
+OutputBaseFilename=DreamON-Setup-{#AppVersion}
 SetupIconFile=..\ui\assets\scs.ico
 UninstallDisplayIcon={app}\SCS.exe
 UninstallDisplayName={#AppName}
@@ -46,6 +47,12 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "建立桌面捷徑"; GroupDescription: "捷徑："
 Name: "simicon"; Description: "建立「模擬資料」桌面捷徑（測試用）"; GroupDescription: "捷徑："; Flags: unchecked
+
+[InstallDelete]
+; 舊名稱（音樂教室點名系統）的捷徑，改名後移除
+Type: filesandordirs; Name: "{autoprograms}\{#OldAppName}"
+Type: files; Name: "{autodesktop}\{#OldAppName}.lnk"
+Type: files; Name: "{autodesktop}\{#OldAppName}（模擬資料）.lnk"
 
 [Files]
 Source: "..\dist\SCS\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -40,7 +40,8 @@ class MainWindow(QMainWindow):
         self.conn, self.session, self.activity = conn, session, activity
         self.review_open = False
         self.review_snoozed_until = None
-        self.setWindowTitle("音樂教室點名系統")
+        import scs
+        self.setWindowTitle(f"{scs.APP_NAME}  v{scs.__version__}")
         self.resize(1400, 860)
 
         root = QWidget()

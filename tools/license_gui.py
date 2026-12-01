@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""開發端授權工具（視窗版）——只在開發端電腦使用，不可交付給門市。
+"""DreamON Class system 開發端授權工具（視窗版）——只在開發端電腦使用，不可交付給門市。
 
 功能：查看已簽發的授權與「有效到何時」、簽發新授權、撤銷／恢復、產生撤銷清單、檢查授權檔。
 私鑰與登記簿在 ~/.scs/（與 tools/license_tool.py 共用）。
@@ -114,7 +114,7 @@ class IssueDialog(QDialog):
 class LicenseWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("SCS 授權工具（開發端專用）")
+        self.setWindowTitle("DreamON Class system 授權工具（開發端專用）")
         self.resize(1150, 620)
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -300,6 +300,9 @@ class LicenseWindow(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    from PySide6.QtGui import QIcon
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    app.setWindowIcon(QIcon(str(base / "ui" / "assets" / "scs.png")))
     for fam in ("Microsoft JhengHei UI", "Noto Sans CJK TC"):
         f = QFont(fam, 10)
         if f.exactMatch() or fam == "Noto Sans CJK TC":

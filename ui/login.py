@@ -8,10 +8,11 @@ class LoginDialog(QDialog):
     def __init__(self, conn, title="登入", hint=None, parent=None):
         super().__init__(parent)
         self.conn, self.session = conn, None
-        self.setWindowTitle("音樂教室點名系統 — " + title)
+        import scs
+        self.setWindowTitle(f"{scs.APP_NAME} — {title}")
         self.setMinimumWidth(380)
         lay = QVBoxLayout(self)
-        h = QLabel("音樂教室點名系統")
+        h = QLabel(scs.APP_NAME)
         h.setObjectName("h1")
         lay.addWidget(h)
         if hint:

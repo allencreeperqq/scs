@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""音樂教室點名系統 — 啟動程式。
+"""DreamON Class system（音樂教室點名系統）— 啟動程式。
 
   python app.py                 使用預設資料庫（Windows：%LOCALAPPDATA%\\SCS\\scs.db）
   python app.py --db 路徑.db     指定資料庫
@@ -100,7 +100,8 @@ def main():
         except (AttributeError, OSError):
             pass
     app = QApplication([sys.argv[0]] + qt_args)
-    app.setApplicationName("音樂教室點名系統")
+    import scs
+    app.setApplicationName(scs.APP_NAME)
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     install_error_handler(Path(args.db).parent / "error.log")
     if args.simulate:
@@ -108,6 +109,10 @@ def main():
         if not build_simulation(Path(args.db), real_db):
             return 0
     conn = db.connect(args.db)
+    if os.environ.get("SCS_LAUNCH_DEBUG"):
+        import scs
+        from scs import updater
+        print(f"程式版本 {scs.__version__}（{updater.code_source()}）", file=sys.__stderr__ or sys.stdout, flush=True)
     from scs.services.prefs import get_prefs
     apply_theme(app, get_prefs(conn))
     activity = ActivityFilter()
@@ -121,7 +126,7 @@ def main():
         return 0
     win = MainWindow(conn, login.session, activity)
     if args.simulate:
-        win.setWindowTitle("音樂教室點名系統【模擬資料｜每次開啟都會重新產生，不影響正式資料】")
+        win.setWindowTitle(f"{win.windowTitle()}【模擬資料｜每次開啟都會重新產生，不影響正式資料】")
     win.show()
     return app.exec()
 
