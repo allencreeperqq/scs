@@ -40,6 +40,29 @@ def log(conn, user_id, action, entity=None, entity_id=None, before=None, after=N
     )
 
 
+def fingerprint(conn):
+    """稽核指紋：(目前總筆數, 最後一筆 hash 前 16 碼)。印在每月總表上當作紙本證據：
+    事後有人刪改紀錄並重算整條鏈，第 N 筆的 hash 就會和紙本上印的不同。"""
+    n = conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
+    row = conn.execute("SELECT hash FROM audit_logs ORDER BY id DESC LIMIT 1").fetchone()
+    return n, (row[0][:16] if row else GENESIS[:16])
+
+
+def check_fingerprint(conn, count, hash_prefix):
+    """拿紙本上印的指紋來核對：第 count 筆紀錄的 hash 是否還是那個開頭。回傳 (是否相符, 說明)。"""
+    hash_prefix = (hash_prefix or "").strip().lower()
+    if count < 1 or len(hash_prefix) < 8:
+        return False, "請輸入筆數與至少 8 碼的指紋"
+    row = conn.execute("SELECT hash FROM audit_logs ORDER BY id LIMIT 1 OFFSET ?", (count - 1,)).fetchone()
+    if row is None:
+        return False, f"目前的稽核紀錄不到 {count} 筆：紀錄被刪除過"
+    if row[0].startswith(hash_prefix):
+        bad = verify_chain(conn)
+        return (bad is None), ("相符：第 {} 筆之前的紀錄沒有被改過".format(count) if bad is None
+                               else f"指紋相符，但第 {bad} 筆之後的紀錄被改過")
+    return False, f"不相符：第 {count} 筆紀錄和紙本上印的不同，表示之前的紀錄被刪改過"
+
+
 def verify_chain(conn):
     """回傳第一筆被竄改的 id；全部正確回傳 None。"""
     prev = GENESIS

@@ -1,4 +1,4 @@
--- 音樂教室上課點名系統 資料庫結構 v4（v2：管理員角色；v3：練團室租借、交接事項；v4：老師顏色、學生「休」）
+-- DreamON Class system 資料庫結構 v5（v2：管理員角色；v3：練團室租借、交接事項；v4：老師顏色、學生「休」；v5：繳費沖銷、公休豁免）
 -- 時間一律存本地時間字串：日期 'YYYY-MM-DD'，時間戳 'YYYY-MM-DD HH:MM:SS'
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -105,7 +105,10 @@ CREATE TABLE IF NOT EXISTS payments (
     amount           INTEGER NOT NULL DEFAULT 0,
     received_by      INTEGER NOT NULL REFERENCES users(id),
     created_at       TEXT NOT NULL,
-    expired_logged   INTEGER NOT NULL DEFAULT 0   -- 已寫入「到期作廢」摘要
+    expired_logged   INTEGER NOT NULL DEFAULT 0,  -- 已寫入「到期作廢」摘要
+    voided_at        TEXT,                        -- 沖銷（輸入錯誤）：不再計入堂數，紀錄保留
+    voided_by        INTEGER REFERENCES users(id),
+    void_reason      TEXT
 );
 
 -- 到期日延長（僅老師因素，需最高管理員核准）
@@ -186,7 +189,8 @@ CREATE TABLE IF NOT EXISTS daily_reviews (
     reviewed_by  INTEGER NOT NULL REFERENCES users(id),
     reviewed_at  TEXT NOT NULL,
     is_late      INTEGER NOT NULL DEFAULT 0,
-    late_reason  TEXT
+    late_reason  TEXT,
+    exempt_reason TEXT            -- 公休／停電等豁免：當天未上的課一併取消
 );
 
 -- 練團室租借（v3）。一次租 hours 個連續時段（每段 1 小時，從 30 分開始）

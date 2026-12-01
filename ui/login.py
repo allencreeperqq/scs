@@ -35,6 +35,12 @@ class LoginDialog(QDialog):
         btn.setDefault(True)
         btn.clicked.connect(self.try_login)
         lay.addWidget(btn)
+        forgot = QPushButton("忘記最高管理員密碼？")
+        forgot.setFlat(True)
+        forgot.setAutoDefault(False)
+        forgot.setStyleSheet("QPushButton{border:none;color:#2f6fb0;text-decoration:underline;background:transparent;}")
+        forgot.clicked.connect(lambda: RootResetDialog(self.conn, self).exec())
+        lay.addWidget(forgot)
         self.pw.returnPressed.connect(self.try_login)
 
     def try_login(self):
@@ -44,6 +50,70 @@ class LoginDialog(QDialog):
             self.msg.setText(str(e))
             self.pw.clear()
             return
+        self.accept()
+
+
+class RootResetDialog(QDialog):
+    """最高管理員忘記密碼：把機器碼給開發端 → 開發端寄來重設檔 → 在這裡匯入並設定新密碼。"""
+
+    def __init__(self, conn, parent=None):
+        super().__init__(parent)
+        from scs import license as lic
+        self.conn = conn
+        self.setWindowTitle("重設最高管理員密碼")
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self)
+        t = QLabel("1. 把下面的「本機機器碼」提供給開發端，開發端會寄一份「重設檔」給你（3 天內有效、只能用一次）。\n"
+                   "2. 選擇重設檔並設定新密碼。")
+        t.setWordWrap(True)
+        lay.addWidget(t)
+        mid = QLineEdit(lic.machine_id())
+        mid.setReadOnly(True)
+        lay.addWidget(mid)
+        form = QFormLayout()
+        self.file = QLineEdit()
+        self.file.setReadOnly(True)
+        pick = QPushButton("選擇重設檔…")
+        pick.setAutoDefault(False)
+        pick.clicked.connect(self.pick)
+        self.pw1, self.pw2 = QLineEdit(), QLineEdit()
+        for w in (self.pw1, self.pw2):
+            w.setEchoMode(QLineEdit.Password)
+        form.addRow(pick, self.file)
+        form.addRow("新密碼（至少 8 字）", self.pw1)
+        form.addRow("再輸入一次", self.pw2)
+        lay.addLayout(form)
+        self.msg = QLabel("")
+        self.msg.setStyleSheet("color:#c0392b;")
+        self.msg.setWordWrap(True)
+        lay.addWidget(self.msg)
+        ok = QPushButton("重設密碼")
+        ok.setProperty("kind", "primary")
+        ok.setDefault(True)
+        ok.clicked.connect(self.apply)
+        lay.addWidget(ok)
+
+    def pick(self):
+        from pathlib import Path
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "選擇重設檔", str(Path.home()), "重設檔 (*.txt);;所有檔案 (*)")
+        if path:
+            self.file.setText(path)
+
+    def apply(self):
+        from pathlib import Path
+        from scs import license as lic
+        if self.pw1.text() != self.pw2.text():
+            self.msg.setText("兩次輸入的新密碼不一樣")
+            return
+        try:
+            blob = Path(self.file.text()).read_text(encoding="utf-8") if self.file.text() else ""
+            lic.reset_root_password(self.conn, blob, self.pw1.text())
+        except (SCSError, OSError) as e:
+            self.msg.setText(str(e) if str(e) else "請先選擇重設檔")
+            return
+        self.msg.setStyleSheet("color:#1e8449;")
+        self.msg.setText("已重設最高管理員密碼，請用新密碼登入。")
         self.accept()
 
 

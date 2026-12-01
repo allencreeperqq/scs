@@ -13,7 +13,7 @@ from .. import audit, clock
 from ..config import DAYS_PER_PERIOD, LESSONS_PER_PERIOD, MAX_PERIODS
 from ..db import transaction
 from ..errors import ValidationError
-from ._base import begin, row_or_error
+from ._base import begin, need, row_or_error
 from .people import course_label
 
 CONSUMING = ("completed", "absent")
@@ -23,11 +23,23 @@ def base_valid_until(paid_on, periods):
     return clock.parse_date(paid_on) + timedelta(days=DAYS_PER_PERIOD * periods)
 
 
-def create_payment(conn, session, enrollment_id, periods, amount=0, paid_on=None, now=None):
+MAX_BACKDATE_DAYS = 400     # 補登過去的繳費最多往前 400 天（資料移植用）
+
+
+def create_payment(conn, session, enrollment_id, periods, amount=0, paid_on=None, now=None, backdate_reason=None):
+    """登記繳費。金額不可為負；繳費日不可是未來；補登過去日期必須填原因（列入月報摘要）。"""
     now = begin(conn, session, "payment_create", now)
     if not isinstance(periods, int) or not 1 <= periods <= MAX_PERIODS:
         raise ValidationError(f"期數必須是 1 到 {MAX_PERIODS} 期")
+    if not isinstance(amount, int) or amount < 0:
+        raise ValidationError("繳費金額不可以是負數")
     paid = clock.parse_date(paid_on) if paid_on else now.date()
+    if paid > now.date():
+        raise ValidationError("繳費日不可以是未來的日期（會讓到期日被往後延）")
+    if paid < now.date():
+        if (now.date() - paid).days > MAX_BACKDATE_DAYS:
+            raise ValidationError(f"繳費日最多只能補登到 {MAX_BACKDATE_DAYS} 天前")
+        backdate_reason = need(backdate_reason, "補登過去日期的繳費，必須填寫原因")
     en = row_or_error(conn, "SELECT e.*, s.name AS student FROM enrollments e JOIN students s "
                       "ON s.id = e.student_id WHERE e.id = ? AND e.is_active = 1",
                       (enrollment_id,), "找不到有效的報名資料")
@@ -42,8 +54,36 @@ def create_payment(conn, session, enrollment_id, periods, amount=0, paid_on=None
         audit.log(conn, session.user_id, "payment.create", "payment", cur.lastrowid,
                   after={"periods": periods, "lessons": total, "amount": amount, "valid_until": until.isoformat()},
                   summary=f"{en['student']} 繳費 {periods} 期（{course_label(conn, en['course_type_id'])}，"
-                          f"{total} 堂），到期日 {until.isoformat()}", now=now)
+                          f"{total} 堂），到期日 {until.isoformat()}"
+                          + (f"【補登 {paid.isoformat()}：{backdate_reason}】" if backdate_reason else ""), now=now)
     return cur.lastrowid
+
+
+def void_payment(conn, session, payment_id, reason, password, now=None):
+    """沖銷輸入錯誤的繳費：管理員以上、重新輸入密碼。紀錄保留但不再計入堂數，列入月報摘要。
+
+    這筆繳費若已經排了課（未取消），要先把課取消或調整，才能沖銷。
+    """
+    from ..auth import reauthenticate
+    now = begin(conn, session, "payment_void", now)
+    reauthenticate(conn, session, password)
+    reason = need(reason, "請填寫沖銷原因")
+    p = row_or_error(conn, "SELECT p.*, s.name AS student FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
+                     "JOIN students s ON s.id = e.student_id WHERE p.id = ?", (payment_id,), "找不到繳費紀錄")
+    if p["voided_at"]:
+        raise ValidationError("這筆繳費已經沖銷過了")
+    used = conn.execute("SELECT COUNT(*) FROM lessons WHERE payment_id = ? AND status != 'cancelled'",
+                        (payment_id,)).fetchone()[0]
+    if used:
+        raise ValidationError(f"這筆繳費已經用在 {used} 堂課，請先取消或調整那些課堂再沖銷")
+    with transaction(conn):
+        conn.execute("UPDATE payments SET voided_at = ?, voided_by = ?, void_reason = ? WHERE id = ?",
+                     (clock.ts(now), session.user_id, reason, payment_id))
+        audit.log(conn, session.user_id, "payment.void", "payment", payment_id,
+                  before={"periods": p["periods"], "amount": p["amount"], "paid_on": p["paid_on"]},
+                  after={"reason": reason},
+                  summary=f"沖銷繳費：{p['student']} {p['paid_on']} 繳 {p['periods']} 期 NT${p['amount']:,}（{reason}）",
+                  now=now)
 
 
 def valid_until(conn, payment_id):
@@ -91,15 +131,15 @@ def balance(conn, payment_id, today):
         scheduled=counts.get("scheduled", 0), valid_until=until, expired=clock.parse_date(today) > until)
 
 
-def enrollment_payments(conn, enrollment_id):
-    return [r[0] for r in conn.execute("SELECT id FROM payments WHERE enrollment_id = ? ORDER BY paid_on, id",
-                                       (enrollment_id,))]
+def enrollment_payments(conn, enrollment_id, include_voided=False):
+    sql = "SELECT id FROM payments WHERE enrollment_id = ?" + ("" if include_voided else " AND voided_at IS NULL")
+    return [r[0] for r in conn.execute(sql + " ORDER BY paid_on, id", (enrollment_id,))]
 
 
 def student_summary(conn, student_id, today):
     """學生卡片顯示用：所有繳費合計。"""
     rows = conn.execute("SELECT p.id FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
-                        "WHERE e.student_id = ?", (student_id,)).fetchall()
+                        "WHERE e.student_id = ? AND p.voided_at IS NULL", (student_id,)).fetchall()
     bals = [balance(conn, r[0], today) for r in rows]
     active = [b for b in bals if not b.expired]
     return {
@@ -131,7 +171,7 @@ def log_expired_payments(conn, now=None):
     today = now.date()
     rows = conn.execute("SELECT p.id, s.name, p.enrollment_id FROM payments p "
                         "JOIN enrollments e ON e.id = p.enrollment_id JOIN students s ON s.id = e.student_id "
-                        "WHERE p.expired_logged = 0").fetchall()
+                        "WHERE p.expired_logged = 0 AND p.voided_at IS NULL").fetchall()
     logged = 0
     for r in rows:
         b = balance(conn, r["id"], today)

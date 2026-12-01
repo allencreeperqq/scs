@@ -130,10 +130,12 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
     reviews = {r["review_date"]: r for r in conn.execute(
         "SELECT * FROM daily_reviews WHERE review_date BETWEEN ? AND ?", (start.isoformat(), end.isoformat()))}
     lesson_days = sorted({r["lesson_date"] for r in rows if r["status"] != "cancelled"})
-    review_issues = [{"date": d, "state": ("未核對" if d not in reviews else "逾期補核對"),
-                      "reason": reviews[d]["late_reason"] if d in reviews else ""}
-                     for d in lesson_days if d < now.date().isoformat()
-                     and (d not in reviews or reviews[d]["is_late"])]
+    review_issues = [{"date": d, "state": ("未核對" if d not in reviews else
+                                           "豁免（公休／停電）" if reviews[d]["exempt_reason"] else "逾期補核對"),
+                      "reason": (reviews[d]["exempt_reason"] or reviews[d]["late_reason"]) if d in reviews else ""}
+                     for d in sorted(set(lesson_days) | {d for d, r in reviews.items() if r["exempt_reason"]})
+                     if d < now.date().isoformat()
+                     and (d not in reviews or reviews[d]["is_late"] or reviews[d]["exempt_reason"])]
 
     return {
         "year": year, "month": month,
@@ -152,6 +154,7 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
         "rentals": rentals, "rental_totals": rental_totals,
         "generated_at": clock.ts(now), "generated_by": generated_by,
         "audit_chain_ok": audit.verify_chain(conn) is None,
+        "audit_fingerprint": audit.fingerprint(conn),
     }
 
 

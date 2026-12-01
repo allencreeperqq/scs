@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QD
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from tools.license_tool import (DEFAULT_HOME, Registry, build_crl, issue_license, load_key, public_b64,  # noqa: E402
-                                set_revoked)
+                                issue_root_reset, push_crl_to_pages, set_revoked)
 
 HOME = DEFAULT_HOME
 KEY_PATH, REG_PATH = HOME / "developer_private.key", HOME / "registry.json"
@@ -123,7 +123,7 @@ class LicenseWindow(QMainWindow):
         lay.addWidget(self.head)
         bar = QHBoxLayout()
         for text, fn in (("＋ 簽發新授權", self.issue), ("撤銷選取的授權", self.revoke), ("恢復選取的授權", self.unrevoke),
-                         ("產生撤銷清單", self.publish), ("檢查授權檔…", self.inspect), ("開啟授權檔資料夾", self.open_dir),
+                         ("發布撤銷清單到 GitHub Pages", self.publish), ("產生最高管理員重設檔", self.root_reset), ("檢查授權檔…", self.inspect), ("開啟授權檔資料夾", self.open_dir),
                          ("重新整理", self.refresh)):
             b = QPushButton(text)
             b.clicked.connect(fn)
@@ -206,6 +206,10 @@ class LicenseWindow(QMainWindow):
             QMessageBox.warning(self, "缺少資料", "請填寫客戶名稱")
             return
         machine = d.machine.text().strip() or "*"
+        if machine == "*" and QMessageBox.question(
+                self, "沒有綁定機器碼", "沒有填機器碼的授權，任何電腦都能使用（把資料庫複製到別台也能用）。\n"
+                "正式授權建議一律綁定門市的機器碼。確定要簽發不綁定的授權？") != QMessageBox.Yes:
+            return
         if machine != "*" and (len(machine) != 16 or any(c not in "0123456789abcdef" for c in machine.lower())):
             QMessageBox.warning(self, "機器碼不正確", "機器碼應為 16 碼（0-9、a-f），請從門市「系統管理 → 授權」複製")
             return
@@ -249,7 +253,7 @@ class LicenseWindow(QMainWindow):
             self.publish(ask=True)
 
     def publish(self, ask=False):
-        if ask and QMessageBox.question(self, "產生撤銷清單", "現在產生新的撤銷清單檔？（之後要上傳到撤銷清單網址）"
+        if ask and QMessageBox.question(self, "發布撤銷清單", "現在把新的撤銷清單發布到 GitHub Pages？（門市約一天內會下載到）"
                                         ) != QMessageBox.Yes:
             return
         key = self.key()
@@ -257,13 +261,32 @@ class LicenseWindow(QMainWindow):
             return
         blob, payload = build_crl(key, Registry(REG_PATH))
         OUT_DIR.mkdir(parents=True, exist_ok=True)
-        path, _ = QFileDialog.getSaveFileName(self, "儲存撤銷清單", str(OUT_DIR / "revocation.txt"), "撤銷清單 (*.txt)")
+        (OUT_DIR / "revocation.txt").write_text(blob + "\n", encoding="utf-8")
+        ok, msg = push_crl_to_pages(blob)
+        text = (f"撤銷 {len(payload['revoked'])} 份授權，時間 {payload['issued_at']}\n{msg}\n\n"
+                f"離線門市可用的檔案：{OUT_DIR / 'revocation.txt'}（在門市「系統管理 → 授權 → 匯入撤銷清單檔」匯入）")
+        (QMessageBox.information if ok else QMessageBox.warning)(self, "撤銷清單", text)
+
+    def root_reset(self):
+        key = self.key()
+        if key is None:
+            return
+        machine, ok = QInputDialog.getText(self, "最高管理員密碼重設檔",
+                                           "門市的機器碼（門市登入畫面按「忘記最高管理員密碼？」會顯示）：")
+        machine = machine.strip().lower()
+        if not ok or not machine:
+            return
+        if len(machine) != 16:
+            QMessageBox.warning(self, "機器碼不正確", "機器碼應為 16 碼")
+            return
+        blob, p = issue_root_reset(key, machine)
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        path, _ = QFileDialog.getSaveFileName(self, "儲存重設檔", str(OUT_DIR / f"root_reset_{machine}.txt"),
+                                              "重設檔 (*.txt)")
         if path:
             Path(path).write_text(blob + "\n", encoding="utf-8")
-            QMessageBox.information(self, "已產生撤銷清單",
-                                    f"撤銷 {len(payload['revoked'])} 份授權，時間 {payload['issued_at']}\n"
-                                    f"檔案：{path}\n請上傳到撤銷清單網址；門市無法上網時，也可以把這個檔案帶去門市，"
-                                    "在「系統管理 → 授權 → 匯入撤銷清單檔」匯入。")
+            QMessageBox.information(self, "已產生重設檔", f"{path}\n機器 {machine}，有效到 {p['expires_at']}，只能用一次。\n"
+                                                         "交給門市在登入畫面「忘記最高管理員密碼？」匯入。")
 
     def inspect(self):
         path, _ = QFileDialog.getOpenFileName(self, "選擇授權檔", str(OUT_DIR if OUT_DIR.exists() else Path.home()),

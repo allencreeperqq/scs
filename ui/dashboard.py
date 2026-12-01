@@ -145,6 +145,14 @@ class Dashboard(QWidget):
         c, v = card("系統狀態")
         st = guard.status(self.conn, now)
         v.addWidget(QLabel("授權有效" if st.license.ok else st.license.message))   # 不顯示授權到期倒數
+        from scs import backup
+        bs = backup.status(self.conn, now)
+        bl = QLabel(f"上次備份：{bs['last_at'][:16] if bs['last_at'] else '尚未備份'}"
+                    + (f"　⚠ {bs['error']}" if bs["error"] else ""))
+        if bs["stale"] or bs["error"]:
+            bl.setStyleSheet("color:#d9822b;")
+        bl.setWordWrap(True)
+        v.addWidget(bl)
         for r in st.reasons():
             lab = QLabel("⚠ " + r)
             lab.setWordWrap(True)
@@ -152,10 +160,15 @@ class Dashboard(QWidget):
             v.addWidget(lab)
         if st.overdue_days and s.can("unlock"):
             for d in st.overdue_days:
+                row = QHBoxLayout()
                 b = QPushButton(f"處理 {d} 逾期核對")
                 b.setProperty("kind", "danger")
                 b.clicked.connect(lambda _=False, d=d: self.open_review(clock.parse_date(d)))
-                v.addWidget(b)
+                row.addWidget(b)
+                e = QPushButton("這天公休／停電（豁免）")
+                e.clicked.connect(lambda _=False, d=d: self.exempt(clock.parse_date(d)))
+                row.addWidget(e)
+                v.addLayout(row)
         v.addStretch()
         g.addWidget(c, row0 + 2, 1)
 
@@ -208,6 +221,18 @@ class Dashboard(QWidget):
             ReviewDialog(self.conn, self.get_session(), day, self).exec()
         self.refresh()
         self.changed.emit()
+
+    def exempt(self, day):
+        from PySide6.QtWidgets import QInputDialog
+        reason, ok = QInputDialog.getText(self, "豁免核對", f"{day.isoformat()} 沒有營業的原因（例如：颱風停班停課、停電）：")
+        if not ok:
+            return
+        pw = alerts.confirm_critical(self, "豁免核對", f"把 {day.isoformat()} 標記為公休／停電？",
+                                     "當天還沒處理的課會一併取消（堂數退回學生），並列入月報摘要。")
+        if pw is not None and alerts.run(self, review.exempt_day, self.conn, self.get_session(), day, reason, pw,
+                                         success="已豁免")[0]:
+            self.refresh()
+            self.changed.emit()
 
     def decide(self, xid, approve):
         pw = alerts.confirm_critical(self, "核准延長" if approve else "駁回延長",

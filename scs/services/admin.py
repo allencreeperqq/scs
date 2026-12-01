@@ -16,11 +16,31 @@ def set_slots(conn, session, first, last, now=None):
         raise ValidationError("時間格式應為 HH:MM")
     if f.minute != SLOT_MINUTE or l.minute != SLOT_MINUTE or l < f:
         raise ValidationError("第一節與最後一節都必須是 30 分開始，且最後一節不能早於第一節")
+    outside = _outside_new_hours(conn, first, last, now.date())
+    if outside:
+        raise ValidationError("以下未來的課堂／租借會落在新的營業時段外，請先調整或取消再修改時段：\n"
+                              + "\n".join("・" + x for x in outside[:15])
+                              + (f"\n…共 {len(outside)} 筆" if len(outside) > 15 else ""))
     with transaction(conn):
         set_setting(conn, "first_slot", first)
         set_setting(conn, "last_slot", last)
         audit.log(conn, session.user_id, "settings.slots", after={"first": first, "last": last},
                   summary=f"營業時段改為第一節 {first}、最後一節 {last}", now=now)
+
+
+def _outside_new_hours(conn, first, last, today):
+    from .rentals import covered_times
+    out = []
+    for r in conn.execute("SELECT l.lesson_date, l.start_time, s.name FROM lessons l JOIN enrollments e "
+                          "ON e.id = l.enrollment_id JOIN students s ON s.id = e.student_id "
+                          "WHERE l.status = 'scheduled' AND l.lesson_date >= ? AND (l.start_time < ? OR l.start_time > ?) "
+                          "ORDER BY l.lesson_date, l.start_time", (today.isoformat(), first, last)):
+        out.append(f"{r['lesson_date']} {r['start_time']} 課堂：{r['name']}")
+    for r in conn.execute("SELECT rental_date, start_time, hours, renter_name FROM rentals WHERE status = 'booked' "
+                          "AND rental_date >= ? ORDER BY rental_date, start_time", (today.isoformat(),)):
+        if any(t < first or t > last for t in covered_times(r["start_time"], r["hours"])):
+            out.append(f"{r['rental_date']} {r['start_time']}（{r['hours']} 小時）租借：{r['renter_name']}")
+    return out
 
 
 def recent_audit(conn, session, limit=500):
@@ -44,7 +64,7 @@ def expiring_soon(conn, today, days=14):
     out = []
     for r in conn.execute("SELECT p.id, s.name AS student FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
                           "JOIN students s ON s.id = e.student_id WHERE s.archived_at IS NULL AND s.on_leave_at IS NULL "
-                          "AND p.expired_logged = 0"):
+                          "AND p.expired_logged = 0 AND p.voided_at IS NULL"):
         b = payments.balance(conn, r["id"], today)
         if not b.expired and b.valid_until <= today + timedelta(days=days) and b.unscheduled > 0:
             out.append({"student": r["student"], "valid_until": b.valid_until, "unscheduled": b.unscheduled})

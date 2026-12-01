@@ -30,17 +30,19 @@ def end_time(start_time, hours):
     return f"{h + hours:02d}:{m:02d}"
 
 
+def covered_times(start_time, hours):
+    """租借占用的每個整點時段（用「開始時間＋時數」換算，不依賴營業時段表，改營業時段也不會漏算）。"""
+    h, m = map(int, start_time.split(":"))
+    return [f"{h + k:02d}:{m:02d}" for k in range(hours)]
+
+
 def booked_slots(conn, room_id, day, ignore_rental_id=None):
-    """某教室某天已被租借占用的時段 → 租借 id。"""
+    """某教室某天已被租借占用的時段 → 租借。"""
     out = {}
     for r in conn.execute("SELECT * FROM rentals WHERE room_id = ? AND rental_date = ? AND status = 'booked' "
                           "AND id != ?", (room_id, clock.parse_date(day).isoformat(), ignore_rental_id or -1)):
-        from .lessons import slots
-        sl = slots(conn)
-        if r["start_time"] in sl:
-            i = sl.index(r["start_time"])
-            for s in sl[i:i + r["hours"]]:
-                out[s] = r
+        for s in covered_times(r["start_time"], r["hours"]):
+            out[s] = r
     return out
 
 
@@ -77,10 +79,10 @@ def create_rental(conn, session, room_id, rental_date, start_time, hours, renter
     name = need(renter_name, "請填寫租借者姓名")
     phone = _phone(renter_phone)
     d = clock.parse_date(rental_date)
-    reasons = rental_conflicts(conn, room_id, d, start_time, hours)
-    if reasons:
-        raise ConflictError(reasons)
-    with transaction(conn):
+    with transaction(conn):          # 檢查與寫入在同一個交易
+        reasons = rental_conflicts(conn, room_id, d, start_time, hours)
+        if reasons:
+            raise ConflictError(reasons)
         cur = conn.execute(
             "INSERT INTO rentals(room_id, rental_date, start_time, hours, renter_name, renter_phone, note,"
             " created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -105,11 +107,11 @@ def update_rental(conn, session, rental_id, now=None, **changes):
     new["rental_date"] = clock.parse_date(new["rental_date"]).isoformat()
     new["renter_name"] = need(new["renter_name"], "請填寫租借者姓名")
     new["renter_phone"] = _phone(new["renter_phone"])
-    reasons = rental_conflicts(conn, new["room_id"], new["rental_date"], new["start_time"], new["hours"],
-                               ignore_rental_id=rental_id)
-    if reasons:
-        raise ConflictError(reasons)
     with transaction(conn):
+        reasons = rental_conflicts(conn, new["room_id"], new["rental_date"], new["start_time"], new["hours"],
+                                   ignore_rental_id=rental_id)
+        if reasons:
+            raise ConflictError(reasons)
         conn.execute("UPDATE rentals SET rental_date=?, start_time=?, hours=?, room_id=?, renter_name=?, "
                      "renter_phone=?, note=? WHERE id = ?",
                      (new["rental_date"], new["start_time"], new["hours"], new["room_id"], new["renter_name"],

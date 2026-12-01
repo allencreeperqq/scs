@@ -68,6 +68,39 @@ def mark_absent(conn, session, lesson_id, now=None):
         audit.log(conn, session.user_id, "lesson.absent", "lesson", lesson_id, now=now)
 
 
+def exempt_day(conn, session, day, reason, password, now=None):
+    """公休／停電／颱風等：管理員以上把某天標記為「豁免核對」，當天還沒處理的課一併取消（堂數退回），留下紀錄。
+
+    用在「當天根本沒營業、沒辦法核對」的情況，解除隔天的唯讀鎖，不必一堂一堂處理。
+    """
+    from .lessons import _notify_both
+    now = now or clock.now()
+    day = clock.parse_date(day)
+    if day > now.date():
+        raise ValidationError("只能豁免今天或過去的日期")
+    begin(conn, session, "unlock", now)
+    reason = need(reason, "請填寫原因（例如：颱風停班停課、停電）")
+    reauthenticate(conn, session, password)
+    if is_reviewed(conn, day):
+        raise ValidationError(f"{day.isoformat()} 已經核對過了")
+    pending = conn.execute("SELECT id FROM lessons WHERE lesson_date = ? AND status = 'scheduled'",
+                           (day.isoformat(),)).fetchall()
+    with transaction(conn):
+        for r in pending:
+            if conn.execute("SELECT 1 FROM attendance WHERE lesson_id = ? AND revoked_at IS NULL", (r["id"],)).fetchone():
+                raise ValidationError("這天已經有人簽到，表示有營業，請用一般核對處理")
+            conn.execute("UPDATE lessons SET status = 'cancelled', status_note = ? WHERE id = ?",
+                         (f"公休／豁免：{reason}", r["id"]))
+            _notify_both(conn, r["id"], "課堂取消", now)
+        conn.execute("INSERT INTO daily_reviews(review_date, reviewed_by, reviewed_at, is_late, late_reason, exempt_reason) "
+                     "VALUES (?,?,?,?,?,?)", (day.isoformat(), session.user_id, clock.ts(now),
+                                              int(day < now.date()), None, reason))
+        audit.log(conn, session.user_id, "review.exempt", "daily_review", None,
+                  after={"date": day.isoformat(), "reason": reason, "cancelled": len(pending)},
+                  summary=f"{day.isoformat()} 豁免核對（{reason}），取消當天未上的 {len(pending)} 堂課", now=now)
+    return len(pending)
+
+
 def sign_review(conn, session, day, password, late_reason=None, now=None):
     """簽核某天的核對。當天由職員簽；過去的日期只有管理員以上能補簽（記為逾期）。"""
     now = now or clock.now()

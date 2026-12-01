@@ -6,8 +6,13 @@ from datetime import date, datetime
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+import os
+
 import scs.license as lic
+import scs.license_key as license_key
 from scs import auth, db
+
+os.environ["SCS_NO_NETWORK"] = "1"      # 測試不連網路（撤銷清單下載器不啟動）
 from scs.services import payments, people
 
 T0 = datetime(2026, 12, 1, 10, 0)          # 週二 10:00
@@ -30,6 +35,8 @@ class Base(unittest.TestCase):
         pub = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         self._orig_pub = lic.PUBLIC_KEY_B64
         lic.PUBLIC_KEY_B64 = base64.b64encode(pub).decode()
+        self._orig_url = license_key.REVOCATION_URL
+        license_key.REVOCATION_URL = ""          # 預設不做線上撤銷／離線天數；需要時測試自己設定
 
         self.conn = db.connect(":memory:")
         db.set_setting(self.conn, "review_required_from", "2026-11-01")
@@ -50,6 +57,7 @@ class Base(unittest.TestCase):
 
     def tearDown(self):
         lic.PUBLIC_KEY_B64 = self._orig_pub
+        license_key.REVOCATION_URL = self._orig_url
         self.conn.close()
 
     def course(self, instrument, level):

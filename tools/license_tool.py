@@ -109,6 +109,17 @@ def issue_license(key, registry, customer, expires_on=None, machine="*", now=Non
     return sign(key, payload), payload
 
 
+def issue_root_reset(key, machine, hours=72, now=None):
+    """最高管理員密碼重設檔：綁定機器碼、hours 小時內有效、只能用一次。"""
+    if not machine or machine == "*":
+        raise SystemExit("重設檔一定要指定門市的機器碼")
+    now = now or datetime.now()
+    payload = {"type": "root_reset", "machine": machine, "nonce": secrets.token_hex(8),
+               "issued_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+               "expires_at": (now + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")}
+    return sign(key, payload), payload
+
+
 def set_revoked(registry, license_id, revoked, reason=None, now=None):
     lic = registry.find(license_id)
     lic["revoked"] = revoked
@@ -116,6 +127,31 @@ def set_revoked(registry, license_id, revoked, reason=None, now=None):
     lic["reason"] = reason if revoked else None
     registry.save()
     return lic
+
+
+PAGES_DIR = DEFAULT_HOME / "pages"     # GitHub Pages 儲存庫（dreamon-license）的本機副本
+
+
+def push_crl_to_pages(blob, pages_dir=PAGES_DIR):
+    """把撤銷清單寫進 GitHub Pages 儲存庫並推送；回傳 (成功與否, 訊息)。"""
+    import subprocess
+    pages = Path(pages_dir).expanduser()
+    if not (pages / ".git").exists():
+        return False, f"找不到 GitHub Pages 儲存庫：{pages}"
+    (pages / "revocation.txt").write_text(blob + "\n", encoding="utf-8")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(pages), *args], capture_output=True, text=True)
+    git("add", "revocation.txt")
+    if git("diff", "--cached", "--quiet").returncode == 0:
+        return True, "撤銷清單沒有變動"
+    r = git("commit", "-m", "更新撤銷清單")
+    if r.returncode != 0:
+        return False, r.stderr.strip() or r.stdout.strip()
+    r = git("push", "-q", "origin", "main")
+    if r.returncode != 0:
+        return False, r.stderr.strip()
+    return True, "已推送到 GitHub Pages（約 1～2 分鐘後生效）"
 
 
 def build_crl(key, registry, now=None):
@@ -187,8 +223,20 @@ def cmd_publish_crl(a):
     blob, payload = build_crl(load_key(key_path), Registry(reg_path))
     Path(a.out).write_text(blob + "\n", encoding="utf-8")
     _, url = read_key_module()
-    print(f"撤銷清單：{a.out}（撤銷 {len(payload['revoked'])} 筆，時間 {payload['issued_at']}）\n"
-          f"請上傳到：{url or '（尚未設定網址，請先執行 set-url）'}")
+    print(f"撤銷清單：{a.out}（撤銷 {len(payload['revoked'])} 筆，時間 {payload['issued_at']}）")
+    if getattr(a, "push", False):
+        ok, msg = push_crl_to_pages(blob)
+        print(("✔ " if ok else "✘ ") + msg)
+    else:
+        print(f"請上傳到：{url or '（尚未設定網址，請先執行 set-url）'}（或加上 --push 直接發布）")
+
+
+def cmd_reset_root(a):
+    key_path, _ = paths(a)
+    blob, p = issue_root_reset(load_key(key_path), a.machine, a.hours)
+    Path(a.out).write_text(blob + "\n", encoding="utf-8")
+    print(f"重設檔：{a.out}（機器 {p['machine']}，有效到 {p['expires_at']}，只能用一次）\n"
+          "門市在登入畫面按「忘記最高管理員密碼？」匯入。")
 
 
 def cmd_machine(_):
@@ -220,9 +268,15 @@ def main():
     ur = sub.add_parser("unrevoke", help="恢復授權")
     ur.add_argument("license_id")
     ur.set_defaults(f=lambda a: cmd_revoke(a, False))
-    c = sub.add_parser("publish-crl", help="產生撤銷清單")
+    c = sub.add_parser("publish-crl", help="產生撤銷清單（--push 直接發布到 GitHub Pages）")
     c.add_argument("--out", default="revocation.txt")
+    c.add_argument("--push", action="store_true", help="同時寫入 ~/.scs/pages 並推送到 GitHub Pages")
     c.set_defaults(f=cmd_publish_crl)
+    rr = sub.add_parser("reset-root", help="產生最高管理員密碼重設檔")
+    rr.add_argument("--machine", required=True, help="門市機器碼")
+    rr.add_argument("--hours", type=int, default=72, help="有效時數（預設 72）")
+    rr.add_argument("--out", default="root_reset.txt")
+    rr.set_defaults(f=cmd_reset_root)
     sub.add_parser("machine", help="顯示本機機器碼").set_defaults(f=cmd_machine)
     a = p.parse_args()
     a.f(a)

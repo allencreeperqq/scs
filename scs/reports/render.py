@@ -114,7 +114,9 @@ def monthly_html(rep, title_filter="", sections=None):
     parts = [f"<html><head><style>{CSS}</style></head><body>",
              f"<h1>{y} 年 {m} 月 上課月報表{_e(title_filter)}</h1>",
              f"<p class='muted'>產生時間 {_e(rep['generated_at'])}　產生者 {_e(rep['generated_by'])}　"
-             f"稽核紀錄完整性：{'正常' if rep['audit_chain_ok'] else '<span class=bad>異常，請通知管理員</span>'}</p>"]
+             f"稽核紀錄完整性：{'正常' if rep['audit_chain_ok'] else '<span class=bad>異常，請通知管理員</span>'}"
+             + (f"　稽核指紋：第 {rep['audit_fingerprint'][0]} 筆 #{rep['audit_fingerprint'][1]}"
+                if rep.get("audit_fingerprint") else "") + "</p>"]
     n = 0
     for key, title in SECTIONS:
         if key not in want:

@@ -15,9 +15,10 @@
 | 報表列印選項、老師顏色外框、同時段方塊重疊、今天標示、學生「休」、午夜模式、新增學生提醒、Enter 確定 | ✅ v0.4 |
 | 開發端授權工具視窗版（`license_app/dreamon-license`，應用程式選單「DreamON 授權工具」） | ✅ v0.4 |
 | 程式更新包（不必重新安裝，從「系統管理 → 授權」匯入）、改名 DreamON Class system、新圖示 | ✅ v0.5 |
+| 線上授權驗證（GitHub Pages）、自動備份還原、繳費沖銷、公休豁免、密碼重設檔、稽核指紋（審查報告修正，見 `docs/審查報告處理狀況.md`） | ✅ v0.6 |
+| 資料庫整庫加密（SQLCipher）、安裝檔程式碼簽章 | ⏳ 下一階段 |
 | 資料移植模板 `templates/` | ⏳ 移植時提供 |
 | Windows 安裝檔（PyInstaller ＋ Inno Setup，GitHub Actions 自動建置） | ✅ 試作版 |
-| 資料庫整庫加密（SQLCipher）、程式碼簽章 | ⏳ 交付前處理 |
 
 ## 安裝
 
@@ -143,6 +144,26 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 ```
 
 （核心層只需要 `cryptography`，系統內建的 Python 即可跑測試。）
+
+## 線上授權驗證
+
+撤銷清單：`https://allencreeperqq.github.io/dreamon-license/revocation.txt`（公開儲存庫 `allencreeperqq/dreamon-license`，
+本機副本在 `~/.scs/pages`）。門市程式每天只下載這個檔案並驗證開發端簽章，**不上傳任何資料**。
+
+- 撤銷某門市：授權工具選取授權 →「撤銷」→ 會自動詢問並「發布撤銷清單到 GitHub Pages」，門市一天內下載到就變唯讀
+- 門市超過 **14 天**沒有成功確認授權（沒網路）→ 唯讀；剩 3 天時畫面上方會提醒
+- 門市長期沒網路：用授權工具產生新的撤銷清單檔，帶到門市「系統管理 → 授權 → 匯入撤銷清單檔」
+- 資料庫不可放在網路共用資料夾（SQLite WAL 模式不支援）
+
+## 備份與還原
+
+每天第一次開程式自動備份到 `%LOCALAPPDATA%\SCS\backups\daily\`（保留 30 份）。建議在
+「系統管理 → 備份與還原 → 設定第二個備份位置」選隨身碟或外接硬碟。還原需要最高管理員密碼。
+
+## 最高管理員忘記密碼
+
+門市在登入畫面按「忘記最高管理員密碼？」把機器碼給開發端；開發端用授權工具「產生最高管理員重設檔」
+（或 `python tools/license_tool.py reset-root --machine <機器碼>`），重設檔 72 小時內有效、只能用一次。
 
 ## 授權（開發端）
 

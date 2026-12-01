@@ -20,7 +20,7 @@ from ui.settings_page import SettingsPage
 from ui.style import apply_prefs
 
 REVIEW_REMIND_MINUTES = 10
-ADMIN_TAB_PERMS = ("user_manage", "room_manage", "license_import", "audit_view")
+ADMIN_TAB_PERMS = ("user_manage", "room_manage", "license_import", "audit_view", "backup_restore")
 
 
 class ActivityFilter(QObject):
@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(30_000)
         payments.log_expired_payments(conn)
+        self.daily_backup()
         self.export_history()
         self.fetcher = RevocationFetcher(conn, self)
         self.fetcher.updated.connect(lambda changed, _msg: changed and self.switch(self.stack.currentIndex()))
@@ -159,10 +160,15 @@ class MainWindow(QMainWindow):
         self.update_badges()
         st = guard.status(self.conn)
         reasons = st.reasons()
-        self.banner.setVisible(bool(reasons))     # 授權到期倒數不顯示
+        offline = st.license.offline_warning()     # 授權到期倒數不顯示；但「太久沒連網確認授權」要提醒
+        self.banner.setVisible(bool(reasons or offline))
         if reasons:
             prefix = "🔒 唯讀模式：" if st.read_only_for(self.session) else "⚠ "
             self.banner.setText(prefix + "　".join(reasons))
+            self.banner.setStyleSheet("")
+        elif offline:
+            self.banner.setText("⚠ " + offline)
+            self.banner.setStyleSheet("background:#d9822b;")
 
     # ----- 定時檢查 -----
     def tick(self):
@@ -173,12 +179,26 @@ class MainWindow(QMainWindow):
             return
         self.update_status()
         payments.log_expired_payments(self.conn, now)
+        self.daily_backup(now)
         self.export_history(now)
         snoozed = self.review_snoozed_until and now < self.review_snoozed_until
         if (self.prefs["review_popup"] and not self.review_open and not snoozed
                 and review.is_review_due(self.conn, now)):
             if not self.open_review(auto=True):
                 self.review_snoozed_until = now + timedelta(minutes=REVIEW_REMIND_MINUTES)
+
+    def daily_backup(self, now=None):
+        """每天自動備份資料庫；失敗只提醒，不影響使用。"""
+        from scs import backup
+        try:
+            if backup.daily_due(self.conn, now):
+                _, extra_err = backup.run_daily(self.conn, self.prefs["backup_keep"], self.prefs["backup_extra_dir"], now)
+                if extra_err:
+                    self.banner.setVisible(True)
+                    self.banner.setText("⚠ " + extra_err)
+        except Exception as e:  # noqa: BLE001
+            self.banner.setVisible(True)
+            self.banner.setText(f"⚠ 自動備份失敗：{e}")
 
     def export_history(self, now=None):
         """每月自動匯出總表到 history 資料夾；失敗只記錄，不影響使用。"""

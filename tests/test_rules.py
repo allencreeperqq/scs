@@ -31,8 +31,9 @@ class TestPayments(Base):
         self.assertEqual(payments.log_expired_payments(self.conn, datetime(2027, 1, 2, 9)), 0)  # 只寫一次
 
     def test_earliest_expiring_payment_used_first(self):
-        later = payments.create_payment(self.conn, self.staff, self.enr, 2, paid_on="2026-12-06", now=T0)
-        lid = lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-10", "14:30", self.room_a, now=T0)
+        later = payments.create_payment(self.conn, self.staff, self.enr, 2, now=datetime(2026, 12, 6, 9, 0))
+        lid = lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-10", "14:30", self.room_a,
+                                      now=datetime(2026, 12, 6, 9, 5))
         pid = self.conn.execute("SELECT payment_id FROM lessons WHERE id = ?", (lid,)).fetchone()[0]
         self.assertEqual(pid, self.pay)
         self.assertNotEqual(pid, later)

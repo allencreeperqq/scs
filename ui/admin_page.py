@@ -4,7 +4,8 @@
 """
 from pathlib import Path
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                               QPushButton,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from scs import audit, auth, guard, license as lic
@@ -25,7 +26,8 @@ class AdminPage(QWidget):
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs)
         for perm, build, name in (("user_manage", self.users_tab, "帳號"), ("room_manage", self.rooms_tab, "教室與時段"),
-                                  ("license_import", self.license_tab, "授權"), ("audit_view", self.audit_tab, "稽核紀錄")):
+                                  ("license_import", self.license_tab, "授權"), ("backup_restore", self.backup_tab, "備份與還原"),
+                                  ("audit_view", self.audit_tab, "稽核紀錄")):
             if s.can(perm):
                 self.tabs.addTab(build(), name)
 
@@ -239,6 +241,111 @@ class AdminPage(QWidget):
         self.load_update_info()
         return w
 
+    # ----- 備份與還原 -----
+    def backup_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        self.backup_label = QLabel()
+        self.backup_label.setWordWrap(True)
+        v.addWidget(self.backup_label)
+        row = QHBoxLayout()
+        for text, fn, kind in (("立即備份", self.backup_now, "primary"), ("設定第二個備份位置…", self.set_extra_dir, None),
+                               ("開啟備份資料夾", self.open_backup_dir, None),
+                               ("還原選取的備份…", self.restore_backup, "danger")):
+            b = QPushButton(text)
+            if kind:
+                b.setProperty("kind", kind)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch()
+        v.addLayout(row)
+        self.backup_table = table(["備份檔", "時間", "大小"])
+        v.addWidget(self.backup_table)
+        note = QLabel("每天第一次開程式會自動備份，保留最近 30 份（設定頁可調整）。建議設定「第二個備份位置」到隨身碟或外接硬碟，"
+                      "電腦硬碟壞掉或中毒時才救得回來。還原會先把目前的資料另存一份「還原前」備份，再整份換成選取的備份。")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        self.load_backups()
+        return w
+
+    def load_backups(self):
+        from datetime import datetime
+        from scs import backup
+        from scs.services.prefs import get_prefs
+        p = get_prefs(self.conn)
+        st = backup.status(self.conn)
+        root = backup.backup_root(self.conn)
+        self.backup_label.setText(
+            f"上次自動備份：<b>{st['last_at'] or '尚未備份'}</b><br/>備份資料夾：{root or '（暫存資料庫，無法備份）'}<br/>"
+            f"第二個備份位置：{p['backup_extra_dir'] or '（未設定）'}"
+            + (f"<br/><span style='color:#c0392b'>{st['error']}</span>" if st["error"] else ""))
+        self.backup_files = backup.list_backups(self.conn, p["backup_extra_dir"]) if root else []
+        fill(self.backup_table, [[f.name, datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+                                  f"{size / 1024 / 1024:.1f} MB"] for f, size in self.backup_files])
+
+    def backup_now(self):
+        from scs import backup
+        root = backup.backup_root(self.conn)
+        if root is None:
+            alerts.error(self, "目前使用的是暫存資料庫，無法備份")
+            return
+        ok, path = alerts.run(self, backup.make_backup, self.conn, root / "manual", backup.PREFIX_MANUAL)
+        if ok:
+            from scs.db import transaction
+            with transaction(self.conn):
+                audit.log(self.conn, self.get_session().user_id, "backup.manual", after={"file": str(path)})
+            alerts.info(self, "已備份")
+            self.load_backups()
+
+    def set_extra_dir(self):
+        from scs.services import prefs
+        d = QFileDialog.getExistingDirectory(self, "選擇第二個備份位置（例如隨身碟）", str(Path.home()))
+        if d and alerts.run(self, prefs.save_prefs, self.conn, self.get_session(), {"backup_extra_dir": d},
+                            success="已設定第二個備份位置")[0]:
+            self.load_backups()
+
+    def open_backup_dir(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from scs import backup
+        root = backup.backup_root(self.conn)
+        if root:
+            root.mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(root)))
+
+    def restore_backup(self):
+        from scs import backup
+        i = self.backup_table.currentRow()
+        if not 0 <= i < len(self.backup_files):
+            alerts.error(self, "請先在表格中選取要還原的備份")
+            return
+        path = self.backup_files[i][0]
+        try:
+            info = backup.inspect_backup(path)
+        except OSError as e:
+            alerts.error(self, e, "無法使用這個備份")
+            return
+        pw = alerts.confirm_critical(
+            self, "還原備份", f"把整個資料庫換成這份備份？\n{path.name}",
+            f"備份內有 {info['students']} 位學生，最後一筆紀錄時間 {info['last_activity']}。\n"
+            "目前的資料會先另存一份「還原前」備份；還原後程式會重新開啟。", type_text="還原")
+        if pw is None:
+            return
+        if not alerts.run(self, auth.reauthenticate, self.conn, self.get_session(), pw)[0]:
+            return
+        ok, res = alerts.run(self, backup.restore, self.conn, path)
+        if not ok:
+            return
+        safety, _ = res
+        from scs.db import transaction
+        with transaction(self.conn):
+            audit.log(self.conn, self.get_session().user_id, "backup.restore",
+                      after={"from": str(path), "safety": str(safety)},
+                      summary=f"從備份還原資料庫：{path.name}")
+        alerts.confirm(self, "已還原", f"已還原 {path.name}。\n還原前的資料另存在：{safety}\n\n按「確認」重新開啟程式。")
+        self.restart()
+
     # ----- 程式更新 -----
     @staticmethod
     def updates_home():
@@ -385,8 +492,13 @@ class AdminPage(QWidget):
         b.clicked.connect(self.load_audit)
         c = QPushButton("檢查紀錄是否被竄改")
         c.clicked.connect(self.verify)
+        f = QPushButton("核對月報上的稽核指紋…")
+        f.setToolTip("每份月報上方印有「稽核指紋：第 N 筆 #xxxx」，拿紙本或 history 裡的舊總表來核對，"
+                     "就能發現事後被刪改的紀錄")
+        f.clicked.connect(self.check_fingerprint)
         row.addWidget(b)
         row.addWidget(c)
+        row.addWidget(f)
         row.addStretch()
         v.addLayout(row)
         self.audit = table(["時間", "操作者", "動作", "對象", "摘要"])
@@ -398,6 +510,16 @@ class AdminPage(QWidget):
         rows = admin.recent_audit(self.conn, self.get_session())
         fill(self.audit, [[r["ts"], r["by_name"] or "系統", r["action"],
                            f"{r['entity'] or ''} {r['entity_id'] or ''}", r["summary"] or ""] for r in rows])
+
+    def check_fingerprint(self):
+        n, ok = QInputDialog.getInt(self, "核對稽核指紋", "月報上印的「第 N 筆」的 N：", 1, 1, 10_000_000)
+        if not ok:
+            return
+        h, ok = QInputDialog.getText(self, "核對稽核指紋", "月報上印的指紋（# 後面那串）：")
+        if not ok:
+            return
+        match, msg = audit.check_fingerprint(self.conn, n, h.strip().lstrip("#"))
+        (alerts.info if match else alerts.error)(self, msg)
 
     def verify(self):
         bad = audit.verify_chain(self.conn)

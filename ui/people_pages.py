@@ -168,21 +168,31 @@ class StudentsPage(QWidget):
 
         self.dl.addWidget(QLabel("<b>報名課程與繳費</b>"))
         ens = people.list_enrollments(self.conn, student_id=s["id"])
-        et = table(["課程", "老師", "繳費日", "期數", "剩餘", "到期日"])
+        et = table(["課程", "老師", "繳費日", "期數", "金額", "剩餘", "到期日"])
         rows = []
+        self.pay_ids = []
         for e in ens:
-            for pid in payments.enrollment_payments(self.conn, e["id"]):
+            for pid in payments.enrollment_payments(self.conn, e["id"], include_voided=True):
                 p = self.conn.execute("SELECT * FROM payments WHERE id = ?", (pid,)).fetchone()
                 b = payments.balance(self.conn, pid, today)
+                state = ("已沖銷" if p["voided_at"] else "已到期" if b.expired else b.remaining)
                 rows.append([f"{e['instrument']}{'一二三'[e['level'] - 1]}級", e["teacher"], p["paid_on"],
-                             p["periods"], "已到期" if b.expired else b.remaining, b.valid_until.isoformat()])
+                             p["periods"], f"{p['amount']:,}", state, b.valid_until.isoformat()])
+                self.pay_ids.append(pid)
             if not payments.enrollment_payments(self.conn, e["id"]):
-                rows.append([f"{e['instrument']}{'一二三'[e['level'] - 1]}級", e["teacher"], "尚未繳費", "", "", ""])
+                rows.append([f"{e['instrument']}{'一二三'[e['level'] - 1]}級", e["teacher"], "尚未繳費", "", "", "", ""])
+                self.pay_ids.append(None)
         fill(et, rows)
+        self.pay_table = et
         self.dl.addWidget(et)
 
         btns = QHBoxLayout()
         leave_btn = ("復課（取消休）", self.resume, None) if s["on_leave_at"] else ("設為「休」", self.set_on_leave, None)
+        if self.get_session().can("payment_void"):
+            vb = QPushButton("沖銷選取的繳費")
+            vb.setToolTip("繳費輸入錯誤時使用（管理員以上，需重新輸入密碼），紀錄保留並列入月報")
+            vb.clicked.connect(self.void_payment)
+            self.dl.addWidget(vb)
         for text, fn, kind in (("編輯資料", self.edit, None), ("報名課程", self.enroll, None),
                                ("繳費", self.pay, "primary"), leave_btn, ("刪除學生", self.archive, "danger")):
             b = QPushButton(text)
@@ -242,6 +252,26 @@ class StudentsPage(QWidget):
         if v and alerts.confirm(self, "修改學生資料", f"確定修改「{s['name']}」的資料？"):
             if alerts.run(self, people.update_student, self.conn, self.get_session(), s["id"], success="已更新", **v)[0]:
                 self.refresh()
+
+    def void_payment(self):
+        r = self.pay_table.currentRow()
+        if not 0 <= r < len(self.pay_ids) or self.pay_ids[r] is None:
+            alerts.error(self, "請先在「報名課程與繳費」表格中選取要沖銷的那一筆繳費")
+            return
+        pid = self.pay_ids[r]
+        p = self.conn.execute("SELECT * FROM payments WHERE id = ?", (pid,)).fetchone()
+        if p["voided_at"]:
+            alerts.error(self, "這筆繳費已經沖銷過了")
+            return
+        reason, ok = QInputDialog.getText(self, "沖銷繳費", "沖銷原因（例如：期數輸入錯誤，已重新登記）：")
+        if not ok:
+            return
+        pw = alerts.confirm_critical(self, "沖銷繳費", f"沖銷 {p['paid_on']} 這筆 {p['periods']} 期、NT${p['amount']:,} 的繳費？",
+                                     "沖銷後這筆繳費不再計入堂數，紀錄會保留並列入月報摘要。")
+        if pw is not None and alerts.run(self, payments.void_payment, self.conn, self.get_session(), pid, reason, pw,
+                                         success="已沖銷")[0]:
+            self.refresh()
+            self.changed.emit()
 
     def set_on_leave(self):
         s = self.current()

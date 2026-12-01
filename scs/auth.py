@@ -8,6 +8,8 @@ from .db import transaction
 from .errors import AuthError, PermissionDenied, ValidationError
 from .security import hash_password, verify_password
 
+ADMIN_MAX_WAIT_SECONDS = 120      # 最高管理員輸錯太多次：最長只需等 2 分鐘
+
 STAFF_PERMS = frozenset({
     "view", "schedule", "checkin", "leave", "notify",
     "student_create", "student_update", "student_archive",
@@ -18,10 +20,10 @@ STAFF_PERMS = frozenset({
 # 管理員（第二級）：日常營運上需要主管決定的事
 MANAGER_PERMS = frozenset({
     "teacher_archive", "attendance_revoke_completed", "extension_decide",
-    "settings", "display_settings", "unlock", "room_manage", "course_manage",
+    "settings", "display_settings", "unlock", "room_manage", "course_manage", "payment_void",
 })
 # 只有最高管理員（root）：帳號、授權、稽核紀錄
-ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import"})
+ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore"})
 ADMIN_ONLY_PERMS = MANAGER_PERMS | ROOT_ONLY_PERMS   # 舊名稱，保留相容
 ROLE_PERMS = {"staff": STAFF_PERMS, "manager": STAFF_PERMS | MANAGER_PERMS,
               "admin": STAFF_PERMS | MANAGER_PERMS | ROOT_ONLY_PERMS}
@@ -127,16 +129,25 @@ def login(conn, username, password, now=None):
     now = now or clock.now()
     row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if row is None or not row["is_active"]:
+        # 不記錄輸入的原文（有人會把密碼誤打在帳號欄），只記錄遮蔽後的字串與長度
+        masked = (username[:1] + "＊" * max(0, len(username) - 1)) if username else ""
         with transaction(conn):
-            audit.log(conn, None, "auth.login_failed", after={"username": username}, now=now)
+            audit.log(conn, None, "auth.login_failed",
+                      after={"username_masked": masked, "length": len(username or ""),
+                             "reason": "停用的帳號" if row is not None else "不存在的帳號"}, now=now)
         raise AuthError("帳號或密碼錯誤")
     if row["locked_until"] and clock.parse_ts(row["locked_until"]) > now:
-        raise AuthError(f"登入失敗次數過多，帳號鎖定至 {row['locked_until'][11:16]}")
+        raise AuthError(f"登入失敗次數過多，請在 {row['locked_until'][11:19]} 之後再試")
     with transaction(conn):
         if not verify_password(password, row["password_hash"]):
             failures = row["failed_logins"] + 1
             locked = None
-            if failures >= MAX_LOGIN_FAILURES:
+            if row["role"] == "admin":
+                # 最高管理員只有一個：不整段鎖 15 分鐘（避免被人故意輸錯鎖住），改成逐次加長的短暫等待
+                if failures >= MAX_LOGIN_FAILURES:
+                    wait = min(ADMIN_MAX_WAIT_SECONDS, 15 * 2 ** (failures - MAX_LOGIN_FAILURES))
+                    locked = clock.ts(now + timedelta(seconds=wait))
+            elif failures >= MAX_LOGIN_FAILURES:
                 locked = clock.ts(now + timedelta(minutes=LOCKOUT_MINUTES))
                 failures = 0
             conn.execute("UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?",
@@ -162,6 +173,12 @@ def reauthenticate(conn, session, password):
     row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (session.user_id,)).fetchone()
     if row is None or not verify_password(password or "", row["password_hash"]):
         raise AuthError("密碼錯誤，操作已取消")
+
+
+def _set_password_raw(conn, user_id, new_password):
+    """直接設定密碼（呼叫端負責驗證身分與交易）。同時解除鎖定。"""
+    conn.execute("UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = NULL WHERE id = ?",
+                 (hash_password(new_password), user_id))
 
 
 def change_password(conn, session, old_password, new_password, now=None):

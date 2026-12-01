@@ -2,7 +2,7 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 # (樂器, 教室需具備的設備標籤)
@@ -40,6 +40,8 @@ def init_schema(conn):
             _migrate_v3(conn)
         if row["version"] < 4:
             _migrate_v4(conn)
+        if row["version"] < 5:
+            _migrate_v5(conn)
 
 
 _USERS_V2 = """
@@ -110,18 +112,44 @@ def _migrate_v4(conn):
         conn.execute("UPDATE schema_version SET version = 4")
 
 
+def _migrate_v5(conn):
+    """v4 → v5：繳費沖銷、公休／停電豁免核對。"""
+    with transaction(conn):
+        _add_columns(conn, "payments", [("voided_at", "TEXT"), ("voided_by", "INTEGER REFERENCES users(id)"),
+                                        ("void_reason", "TEXT")])
+        _add_columns(conn, "daily_reviews", [("exempt_reason", "TEXT")])
+        conn.execute("UPDATE schema_version SET version = 5")
+
+
 class transaction:
-    """with transaction(conn): ... — 全部成功才寫入，任何例外即回滾。"""
+    """with transaction(conn): ... — 全部成功才寫入，任何例外即回滾。
+
+    可以巢狀使用：外層已在交易中時，內層改用 SAVEPOINT；內層失敗只回滾內層，外層失敗則全部回滾
+    （例如每週批次排課：任何一堂排不進去，整批都不寫入）。
+    BEGIN IMMEDIATE 一開始就取得寫入鎖，「檢查衝突 → 寫入」在同一個交易裡完成，不會被別人插隊。
+    """
+    _counter = 0
 
     def __init__(self, conn):
         self.conn = conn
+        self.savepoint = None
 
     def __enter__(self):
-        self.conn.execute("BEGIN IMMEDIATE")
+        if self.conn.in_transaction:
+            transaction._counter += 1
+            self.savepoint = f"sp_{transaction._counter}"
+            self.conn.execute(f"SAVEPOINT {self.savepoint}")
+        else:
+            self.conn.execute("BEGIN IMMEDIATE")
         return self.conn
 
     def __exit__(self, exc_type, exc, tb):
-        self.conn.execute("ROLLBACK" if exc_type else "COMMIT")
+        if self.savepoint:
+            if exc_type:
+                self.conn.execute(f"ROLLBACK TO {self.savepoint}")
+            self.conn.execute(f"RELEASE {self.savepoint}")
+        else:
+            self.conn.execute("ROLLBACK" if exc_type else "COMMIT")
         return False
 
 

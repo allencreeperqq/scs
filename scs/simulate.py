@@ -248,7 +248,7 @@ class Simulator:
                 if sc == "舊生：繳費後沒來上課，到期作廢":
                     paid = self.start - timedelta(days=self.rnd.randint(40, 200))
                     payments.create_payment(self.conn, self.users["staff1"], enr, self.rnd.choice([1, 1, 2]),
-                                            amount=3200, paid_on=paid, now=t0)
+                                            amount=3200, paid_on=paid, now=t0, backdate_reason="舊資料移植")
                 elif sc == "舊生：已刪除（搬家／不想學了）":
                     people.archive_student(self.conn, self.users["staff1"], sid,
                                            self.rnd.choice(["搬家", "不想學了", "改去別間", "課業太忙"]), now=t0)
@@ -272,7 +272,8 @@ class Simulator:
 
     def pay(self, st, enr, periods, paid_on, when):
         return payments.create_payment(self.conn, self.staff_for(when), enr, periods, amount=3200 * periods,
-                                       paid_on=paid_on, now=when)
+                                       paid_on=paid_on, now=when,
+                                       backdate_reason="家長先轉帳，今天補登" if paid_on < when.date() else None)
 
     def rolling_schedule(self, d, when):
         """每天早上：把兩週後那一天的固定課排好（沒堂數就續繳或停排）。"""

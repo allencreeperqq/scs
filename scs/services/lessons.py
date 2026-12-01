@@ -140,6 +140,11 @@ def schedule_lesson(conn, session, enrollment_id, lesson_date, start_time, room_
     en = row_or_error(conn, "SELECT * FROM enrollments WHERE id = ?", (enrollment_id,), "找不到報名資料")
     teacher_id = teacher_id or en["teacher_id"]
 
+    with transaction(conn):            # 檢查與寫入在同一個交易，避免同時排進同一個時段
+        return _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, teacher_id, makeup_of, now)
+
+
+def _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, teacher_id, makeup_of, now):
     reasons = find_conflicts(conn, enrollment_id, d, start_time, room_id, teacher_id)
     if makeup_of:
         orig = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (makeup_of,), "找不到原課堂")
@@ -161,32 +166,33 @@ def schedule_lesson(conn, session, enrollment_id, lesson_date, start_time, room_
     if reasons:
         raise ConflictError(reasons)
 
-    with transaction(conn):
-        cur = conn.execute(
-            "INSERT INTO lessons(enrollment_id, payment_id, teacher_id, room_id, lesson_date, start_time,"
-            " makeup_of, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            (enrollment_id, payment_id, teacher_id, room_id, d.isoformat(), start_time, makeup_of,
-             session.user_id, clock.ts(now)))
-        audit.log(conn, session.user_id, "lesson.create", "lesson", cur.lastrowid,
-                  after={"date": d.isoformat(), "time": start_time, "room": room_id, "teacher": teacher_id,
-                         "makeup_of": makeup_of}, now=now)
-        if makeup_of:
-            _notify_both(conn, cur.lastrowid, "調課", now)
+    cur = conn.execute(
+        "INSERT INTO lessons(enrollment_id, payment_id, teacher_id, room_id, lesson_date, start_time,"
+        " makeup_of, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (enrollment_id, payment_id, teacher_id, room_id, d.isoformat(), start_time, makeup_of,
+         session.user_id, clock.ts(now)))
+    audit.log(conn, session.user_id, "lesson.create", "lesson", cur.lastrowid,
+              after={"date": d.isoformat(), "time": start_time, "room": room_id, "teacher": teacher_id,
+                     "makeup_of": makeup_of}, now=now)
+    if makeup_of:
+        _notify_both(conn, cur.lastrowid, "調課", now)
     return cur.lastrowid
 
 
 def schedule_weekly(conn, session, enrollment_id, first_date, start_time, room_id, count, now=None):
-    """固定每週同時段批次排課；遇衝突整批不排並回報原因。"""
+    """固定每週同時段批次排課；任何一堂排不進去（時段衝突、堂數不夠、超過到期日）整批都不寫入，並列出所有原因。"""
     d0 = clock.parse_date(first_date)
-    problems = []
-    for i in range(count):
-        d = d0 + timedelta(weeks=i)
-        r = find_conflicts(conn, enrollment_id, d, start_time, room_id)
-        problems += [f"{d.isoformat()}：{x}" for x in r]
-    if problems:
-        raise ConflictError(problems)
-    return [schedule_lesson(conn, session, enrollment_id, d0 + timedelta(weeks=i), start_time, room_id, now=now)
-            for i in range(count)]
+    problems, ids = [], []
+    with transaction(conn):
+        for i in range(count):
+            d = d0 + timedelta(weeks=i)
+            try:
+                ids.append(schedule_lesson(conn, session, enrollment_id, d, start_time, room_id, now=now))
+            except ConflictError as e:
+                problems += [f"{d.isoformat()}：{x}" for x in e.reasons]
+        if problems:
+            raise ConflictError(problems)      # 整批回滾
+    return ids
 
 
 def reschedule_lesson(conn, session, lesson_id, lesson_date=None, start_time=None, room_id=None,
@@ -201,14 +207,14 @@ def reschedule_lesson(conn, session, lesson_id, lesson_date=None, start_time=Non
            "start_time": start_time or les["start_time"], "room_id": room_id or les["room_id"],
            "teacher_id": teacher_id or les["teacher_id"]}
     _check_slot(conn, new["start_time"])
-    reasons = find_conflicts(conn, les["enrollment_id"], new["lesson_date"], new["start_time"], new["room_id"],
-                             new["teacher_id"], ignore_lesson_id=lesson_id)
-    until = payments.valid_until(conn, les["payment_id"])
-    if clock.parse_date(new["lesson_date"]) > until:
-        reasons.append(f"新日期超過該筆繳費的到期日 {until.isoformat()}")
-    if reasons:
-        raise ConflictError(reasons)
     with transaction(conn):
+        reasons = find_conflicts(conn, les["enrollment_id"], new["lesson_date"], new["start_time"], new["room_id"],
+                                 new["teacher_id"], ignore_lesson_id=lesson_id)
+        until = payments.valid_until(conn, les["payment_id"])
+        if clock.parse_date(new["lesson_date"]) > until:
+            reasons.append(f"新日期超過該筆繳費的到期日 {until.isoformat()}")
+        if reasons:
+            raise ConflictError(reasons)
         conn.execute("UPDATE lessons SET lesson_date = ?, start_time = ?, room_id = ?, teacher_id = ? WHERE id = ?",
                      (new["lesson_date"], new["start_time"], new["room_id"], new["teacher_id"], lesson_id))
         audit.log(conn, session.user_id, "lesson.reschedule", "lesson", lesson_id,

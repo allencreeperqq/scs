@@ -133,6 +133,7 @@ class SettingsPage(QWidget):
         self.add(f, "idle_logout_minutes", "閒置自動登出",
                  spin(*P.RANGES["idle_logout_minutes"], p["idle_logout_minutes"], " 分鐘"))
         f.addRow(QLabel("（0 = 不自動登出）"))
+        self.add(f, "backup_keep", "每日自動備份保留", spin(*P.RANGES["backup_keep"], p["backup_keep"], " 份"))
         notice = QPlainTextEdit(p["new_student_notice"])
         notice.setFixedHeight(70)
         self.add(f, "new_student_notice", "新增學生時的提醒", notice)

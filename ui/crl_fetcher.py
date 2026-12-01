@@ -5,6 +5,8 @@
 - 不附帶任何門市資料、帳號、機器碼或查詢參數
 - 下載內容必須有開發端簽章才會被採用
 """
+import os
+import sqlite3
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
@@ -32,18 +34,21 @@ class RevocationFetcher(QObject):
         self.timer.timeout.connect(self.maybe_fetch)
 
     def start(self):
-        if not self.url:
+        if not self.url or os.environ.get("SCS_NO_NETWORK"):
             return
         QTimer.singleShot(5_000, self.maybe_fetch)
         self.timer.start(POLL_MS)
 
     def due(self):
-        last = get_setting(self.conn, "crl_last_success")
+        last = get_setting(self.conn, "crl_last_download")
         return not last or datetime.now() - clock.parse_ts(last) >= CHECK_EVERY
 
     def maybe_fetch(self):
-        if self.due():
-            self.fetch_now()
+        try:
+            if self.due():
+                self.fetch_now()
+        except sqlite3.ProgrammingError:      # 資料庫已關閉（程式結束中）
+            self.timer.stop()
 
     def fetch_now(self):
         if not self.url or self.reply is not None:
@@ -67,7 +72,7 @@ class RevocationFetcher(QObject):
                 lic.record_fetch_failure(self.conn, "撤銷清單檔案過大")
                 self.updated.emit(False, "撤銷清單檔案過大，已忽略")
                 return
-            changed, msg = lic.apply_revocation_list(self.conn, data.decode("utf-8", "replace"))
+            changed, msg = lic.apply_revocation_list(self.conn, data.decode("utf-8", "replace"), source="download")
             self.updated.emit(changed, msg)
         finally:
             reply.deleteLater()
