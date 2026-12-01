@@ -98,7 +98,10 @@ class TestMigration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "old.db")
             schema_v1 = db.SCHEMA_PATH.read_text(encoding="utf-8").replace(
-                "CHECK (role IN ('admin', 'manager', 'staff'))", "CHECK (role IN ('admin', 'staff'))")
+                "CHECK (role IN ('admin', 'manager', 'staff'))", "CHECK (role IN ('admin', 'staff'))").replace(
+                "    is_active       INTEGER NOT NULL DEFAULT 1,\n    kind            TEXT NOT NULL DEFAULT 'lesson' "
+                "CHECK (kind IN ('lesson', 'band'))  -- band = 練團室（可租借）\n", "    is_active       INTEGER NOT NULL DEFAULT 1\n")
+            self.assertNotIn("kind            TEXT", schema_v1)
             c = sqlite3.connect(path)
             c.executescript(schema_v1)
             c.execute("INSERT INTO schema_version(version) VALUES (1)")
@@ -112,8 +115,9 @@ class TestMigration(unittest.TestCase):
             c.close()
 
             conn = db.connect(path)
-            self.assertEqual(conn.execute("SELECT version FROM schema_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT version FROM schema_version").fetchone()[0], db.SCHEMA_VERSION)
             self.assertEqual(conn.execute("SELECT name FROM students").fetchone()[0], "舊學生")
+            self.assertIn("kind", {r["name"] for r in conn.execute("PRAGMA table_info(rooms)")})   # v3
             conn.execute("INSERT INTO users(username, display_name, password_hash, role, created_at) "
                          "VALUES ('m', 'M', 'x', 'manager', '2026-01-01')")
             with self.assertRaises(sqlite3.IntegrityError):     # 仍然只能有一個最高管理員

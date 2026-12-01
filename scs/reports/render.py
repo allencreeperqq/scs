@@ -59,15 +59,16 @@ def monthly_html(rep, title_filter=""):
                         [[_e(n), f"<b>{s['completed']}</b>", s["student_absent"], s["leave"]]
                          for n, s in sorted(rep["teacher_stats"].items())]))
 
-    parts.append("<h2>三、學生堂數</h2>")
+    parts.append(f"<h2>三、學生堂數（剩餘堂數計算至 {_e(rep['as_of'])}）</h2>")
     parts.append(_table(["學生", "本月完成", "本月缺席", "本月請假", "剩餘堂數", "已作廢", "最近到期日"],
                         [[_e(s["student"]), s["completed"], s["absent"], s["leave"], f"<b>{s['remaining']}</b>",
                           s["forfeited"], _e(s["next_expiry"])] for s in rep["student_stats"]]))
 
     parts.append("<h2>四、上課明細</h2>")
-    parts.append(_table(["日期", "時段", "學生", "老師", "課程", "教室", "學生簽到／登記人", "老師簽到／登記人", "狀態"],
-                        [[_e(d["date"][5:]), _e(d["time"]), _e(d["student"]), _e(d["teacher"]), _e(d["course"]),
-                          _e(d["room"]),
+    parts.append(_table(["日期", "時段", "學生", "剩餘堂數", "老師", "課程", "教室", "學生簽到／登記人", "老師簽到／登記人",
+                         "狀態"],
+                        [[_e(d["date"][5:]), _e(d["time"]), _e(d["student"]), f"<b>{d['remaining']}</b>",
+                          _e(d["teacher"]), _e(d["course"]), _e(d["room"]),
                           _check(d["student_check"]) if d["status_code"] != "cancelled" else "",
                           _check(d["teacher_check"]) if d["status_code"] != "cancelled" else "",
                           _e(d["status"]) + (f"<br/><span class='muted'>{_e(d['note'])}</span>" if d["note"] else "")]
@@ -85,6 +86,17 @@ def monthly_html(rep, title_filter=""):
     parts.append(_table(["學生", "天數", "原因", "狀態", "申請人", "核准／駁回人"],
                         [[_e(x["student"]), x["days"], _e(x["reason"]), status[x["status"]],
                           _e(x["requested_name"]), _e(x["decided_name"] or "")] for x in rep["extensions"]]))
+
+    if rep.get("rentals") is not None and (rep["rentals"] or not title_filter):
+        rt = rep["rental_totals"]
+        parts.append("<h2>七、練團室租借</h2>")
+        parts.append(f"<p>有來練 <b>{rt['attended']}</b> 場（共 {rt['hours']} 小時）　沒來 <b>{rt['no_show']}</b> 場　"
+                     f"尚未確認 <b>{rt['unknown']}</b> 場　取消 <b>{rt['cancelled']}</b> 場</p>")
+        parts.append(_table(["日期", "時段", "時數", "練團室", "租借者", "電話", "是否來練", "備註"],
+                            [[_e(r["date"][5:]), _e(r["time"]), r["hours"], _e(r["room"]), _e(r["renter"]),
+                              _e(r["phone"]),
+                              f"<span class='bad'>{_e(r['status'])}</span>" if r["status_code"] in ("no_show", "unknown")
+                              else _e(r["status"]), _e(r["note"])] for r in rep["rentals"]]))
     parts.append("</body></html>")
     return "".join(parts)
 
@@ -97,9 +109,10 @@ def week_html(w):
         row = [f"<b>{_e(s)}</b>"]
         for d in w["days"]:
             c = w["grid"][d].get(s)
-            row.append(f"{_e(c['student'])}<br/><span class='muted'>{_e(c['course'])}・{_e(c['room'])}"
-                       f"<br/>{_e(c['status'])}</span>" if c else "")
+            row.append(f"{_e(c['student'])}（剩 <b>{c['remaining']}</b> 堂）<br/><span class='muted'>{_e(c['course'])}・"
+                       f"{_e(c['room'])}<br/>{_e(c['status'])}</span>" if c else "")
         rows.append(row)
     return (f"<html><head><style>{CSS}</style></head><body>"
             f"<h1>{_e(w['teacher'])}　週行程表</h1>"
-            f"<p class='muted'>{_e(w['days'][0])} ～ {_e(w['days'][-1])}</p>{_table(head, rows)}</body></html>")
+            f"<p class='muted'>{_e(w['days'][0])} ～ {_e(w['days'][-1])}　剩餘堂數計算至 {_e(w['as_of'])}</p>"
+            f"{_table(head, rows)}</body></html>")

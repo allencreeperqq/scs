@@ -64,10 +64,42 @@ class ReportsPage(QWidget):
         b2.clicked.connect(self.export_week)
         f2.addRow("", b2)
         lay.addWidget(box2)
+
+        box3 = QFrame()
+        box3.setObjectName("card")
+        v3 = QVBoxLayout(box3)
+        v3.addWidget(QLabel("<b>每月自動總表</b>"))
+        self.hist_label = QLabel()
+        self.hist_label.setWordWrap(True)
+        v3.addWidget(self.hist_label)
+        b3 = QPushButton("開啟 history 資料夾")
+        b3.clicked.connect(self.open_history)
+        row3 = QHBoxLayout()
+        row3.addWidget(b3)
+        row3.addStretch()
+        v3.addLayout(row3)
+        lay.addWidget(box3)
         lay.addStretch()
         self.reload()
 
+    def open_history(self):
+        from ui.history import history_dir
+        folder = history_dir(self.conn)
+        if folder is None:
+            alerts.error(self, "目前使用的是暫存資料庫，沒有 history 資料夾")
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     def reload(self):
+        from ui.history import history_dir
+        from scs.db import get_setting
+        folder = history_dir(self.conn)
+        last = get_setting(self.conn, "history_last_month")
+        self.hist_label.setText(
+            "每過完一個月，系統會自動把上個月的總表（月報 PDF）存到："
+            f"<br/><code>{folder}</code><br/>檔名例如「2026年11月_總表.pdf」。"
+            f"最近一次自動匯出：{last or '尚未匯出'}")
         for combo, allow_all in ((self.m_teacher, True), (self.w_teacher, False)):
             combo.clear()
             if allow_all:

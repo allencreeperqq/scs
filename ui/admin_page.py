@@ -117,9 +117,12 @@ class AdminPage(QWidget):
         b = QPushButton("＋ 新增教室")
         b.clicked.connect(self.add_room)
         row.addWidget(b)
+        k = QPushButton("切換選取教室：一般教室 ⇄ 練團室")
+        k.clicked.connect(self.toggle_room_kind)
+        row.addWidget(k)
         row.addStretch()
         v.addLayout(row)
-        self.rooms = table(["教室", "設備標籤"])
+        self.rooms = table(["教室", "類型", "設備標籤"])
         v.addWidget(self.rooms)
         self.load_rooms()
         v.addWidget(QLabel("<b>營業時段</b>（每節 1 小時，從 30 分開始）"))
@@ -143,14 +146,30 @@ class AdminPage(QWidget):
         return w
 
     def load_rooms(self):
-        fill(self.rooms, [[r["name"], r["equipment_tags"]] for r in people.list_rooms(self.conn)])
+        self.room_rows = people.list_rooms(self.conn)
+        fill(self.rooms, [[r["name"], people.ROOM_KINDS[r["kind"]], r["equipment_tags"]] for r in self.room_rows])
 
     def add_room(self):
-        d = FormDialog("新增教室", [("n", "名稱", line()),
+        kind = QComboBox()
+        for key, label in people.ROOM_KINDS.items():
+            kind.addItem(label, key)
+        d = FormDialog("新增教室", [("n", "名稱", line()), ("k", "類型（練團室可以出租）", kind),
                                    ("t", "設備標籤（逗號分隔；有鋼琴請填 piano）", line())], self)
         if d.exec() == QDialog.Accepted and alerts.run(self, people.create_room, self.conn, self.get_session(),
-                                                       d.text("n"), d.text("t"), success="已新增教室")[0]:
+                                                       d.text("n"), d.text("t"), kind=kind.currentData(),
+                                                       success="已新增教室")[0]:
             self.load_rooms()
+
+    def toggle_room_kind(self):
+        i = self.rooms.currentRow()
+        if not 0 <= i < len(self.room_rows):
+            alerts.error(self, "請先在表格中選取一間教室")
+            return
+        r = self.room_rows[i]
+        new = "lesson" if r["kind"] == "band" else "band"
+        if alerts.confirm(self, "變更教室類型", f"把「{r['name']}」改為{people.ROOM_KINDS[new]}？"):
+            if alerts.run(self, people.set_room_kind, self.conn, self.get_session(), r["id"], new, success="已變更")[0]:
+                self.load_rooms()
 
     def save_slots(self):
         if alerts.confirm_important(self, "變更營業時段", f"第一節 {self.first.currentText()}、最後一節 {self.last.currentText()}"):

@@ -153,18 +153,43 @@ def list_teachers(conn, include_archived=False):
 
 # ---------- 教室 ----------
 
-def create_room(conn, session, name, equipment_tags="", now=None):
+ROOM_KINDS = {"lesson": "一般教室", "band": "練團室"}
+
+
+def create_room(conn, session, name, equipment_tags="", now=None, kind="lesson"):
     now = begin(conn, session, "room_manage", now)
     name = need(name, "教室名稱不可空白")
+    if kind not in ROOM_KINDS:
+        raise ValidationError("教室類型只能是一般教室或練團室")
+    if conn.execute("SELECT 1 FROM rooms WHERE name = ?", (name,)).fetchone():
+        raise ValidationError("已經有同名的教室")
     with transaction(conn):
-        cur = conn.execute("INSERT INTO rooms(name, equipment_tags) VALUES (?, ?)", (name, equipment_tags))
+        cur = conn.execute("INSERT INTO rooms(name, equipment_tags, kind) VALUES (?, ?, ?)",
+                           (name, equipment_tags, kind))
         audit.log(conn, session.user_id, "room.create", "room", cur.lastrowid,
-                  after={"name": name, "equipment_tags": equipment_tags}, summary=f"新增教室：{name}", now=now)
+                  after={"name": name, "equipment_tags": equipment_tags, "kind": kind},
+                  summary=f"新增{ROOM_KINDS[kind]}：{name}", now=now)
     return cur.lastrowid
 
 
-def list_rooms(conn):
-    return conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY name").fetchall()
+def set_room_kind(conn, session, room_id, kind, now=None):
+    now = begin(conn, session, "room_manage", now)
+    if kind not in ROOM_KINDS:
+        raise ValidationError("教室類型只能是一般教室或練團室")
+    room = row_or_error(conn, "SELECT * FROM rooms WHERE id = ?", (room_id,), "找不到教室")
+    if kind == "lesson" and conn.execute("SELECT 1 FROM rentals WHERE room_id = ? AND status = 'booked' "
+                                         "AND rental_date >= ?", (room_id, now.date().isoformat())).fetchone():
+        raise ValidationError(f"{room['name']} 還有未來的租借，不能改回一般教室")
+    with transaction(conn):
+        conn.execute("UPDATE rooms SET kind = ? WHERE id = ?", (kind, room_id))
+        audit.log(conn, session.user_id, "room.kind", "room", room_id, before={"kind": room["kind"]},
+                  after={"kind": kind}, summary=f"{room['name']} 改為{ROOM_KINDS[kind]}", now=now)
+
+
+def list_rooms(conn, kind=None):
+    if kind:
+        return conn.execute("SELECT * FROM rooms WHERE is_active = 1 AND kind = ? ORDER BY name", (kind,)).fetchall()
+    return conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY kind = 'band', name").fetchall()
 
 
 # ---------- 報名 ----------

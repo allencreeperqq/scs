@@ -63,10 +63,12 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
     # 學生堂數（以月底或今天較早者計算）
     as_of = min(end, now.date())
     student_stats = []
+    remaining_of = {}
     for sid in sorted(student_ids):
         name = conn.execute("SELECT name FROM students WHERE id = ?", (sid,)).fetchone()[0]
         month_rows = [d for d, r in zip(details, rows) if r["student_id"] == sid]
         s = payments.student_summary(conn, sid, as_of)
+        remaining_of[sid] = s["remaining"]
         student_stats.append({
             "student": name,
             "completed": sum(d["status_code"] == "completed" for d in month_rows),
@@ -75,6 +77,21 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
             "remaining": s["remaining"], "forfeited": s["forfeited"],
             "next_expiry": s["next_expiry"].isoformat() if s["next_expiry"] else "",
         })
+
+    for d, r in zip(details, rows):
+        d["remaining"] = remaining_of.get(r["student_id"], 0)    # 該學生剩餘堂數（截至 as_of）
+
+    from ..services.rentals import ATTENDED_LABELS, rentals_between
+    rental_rows = [] if (teacher_id or student_id) else rentals_between(conn, start, end, include_cancelled=True)
+    rentals = [{"date": x["rental_date"], "time": f"{x['start_time']}–{_rental_end(x)}", "hours": x["hours"],
+                "room": x["room"], "renter": x["renter_name"], "phone": x["renter_phone"],
+                "status": "已取消" if x["status"] == "cancelled" else ATTENDED_LABELS[x["attended"]],
+                "status_code": "cancelled" if x["status"] == "cancelled" else
+                {None: "unknown", 1: "attended", 0: "no_show"}[x["attended"]],
+                "note": x["cancel_reason"] or x["note"] or ""} for x in rental_rows]
+    rental_totals = {k: sum(r["status_code"] == k for r in rentals)
+                     for k in ("attended", "no_show", "unknown", "cancelled")}
+    rental_totals["hours"] = sum(r["hours"] for r in rentals if r["status_code"] == "attended")
 
     leaves = conn.execute(
         "SELECT lr.*, l.lesson_date, l.start_time, s.name AS student, t.name AS teacher, "
@@ -116,20 +133,32 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
         "leaves": [dict(r) for r in leaves],
         "extensions": [dict(r) for r in extensions],
         "review_issues": review_issues,
+        "as_of": as_of.isoformat(),
+        "rentals": rentals, "rental_totals": rental_totals,
         "generated_at": clock.ts(now), "generated_by": generated_by,
         "audit_chain_ok": audit.verify_chain(conn) is None,
     }
 
 
-def teacher_week(conn, teacher_id, any_day):
+def _rental_end(x):
+    from ..services.rentals import end_time
+    return end_time(x["start_time"], x["hours"])
+
+
+def teacher_week(conn, teacher_id, any_day, today=None):
     """R2：老師一週行程（週一到週日 × 時段）。"""
     d = clock.parse_date(any_day)
     monday = d - timedelta(days=d.weekday())
     days = [monday + timedelta(days=i) for i in range(7)]
     grid = {day.isoformat(): {} for day in days}
+    today = today or clock.now().date()
+    remaining = {}
     for r in lessons_between(conn, days[0], days[-1], teacher_id=teacher_id):
+        if r["student_id"] not in remaining:
+            remaining[r["student_id"]] = payments.student_summary(conn, r["student_id"], today)["remaining"]
         grid[r["lesson_date"]][r["start_time"]] = {
             "student": r["student"], "course": course_label(conn, r["course_type_id"]),
-            "room": r["room"], "status": STATUS_LABELS[r["status"]]}
+            "room": r["room"], "status": STATUS_LABELS[r["status"]], "remaining": remaining[r["student_id"]]}
     teacher = conn.execute("SELECT name FROM teachers WHERE id = ?", (teacher_id,)).fetchone()[0]
-    return {"teacher": teacher, "days": [x.isoformat() for x in days], "slots": slots(conn), "grid": grid}
+    return {"teacher": teacher, "days": [x.isoformat() for x in days], "slots": slots(conn), "grid": grid,
+            "as_of": today.isoformat()}

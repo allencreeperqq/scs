@@ -3,6 +3,7 @@
 
   python app.py                 使用預設資料庫（Windows：%LOCALAPPDATA%\\SCS\\scs.db）
   python app.py --db 路徑.db     指定資料庫
+  python app.py --simulate      產生並開啟「模擬資料」（simulation.db，每次開啟都重新產生，不影響正式資料）
 """
 import argparse
 import os
@@ -49,10 +50,47 @@ def install_error_handler(log_path):
     sys.excepthook = hook
 
 
+def sim_hint():
+    from scs.simulate import SIM_ACCOUNTS
+    roles = {"admin": "最高管理員", "manager": "管理員", "staff": "職員"}
+    return ("這是模擬資料（1000 位學生、20 位老師，近兩個月的上課紀錄），每次開啟都會重新產生。\n"
+            + "\n".join(f"{roles[r]}：帳號 {u}　密碼 {pw}" for u, pw, _, r in SIM_ACCOUNTS))
+
+
+SIM_HINT = None
+
+
+def build_simulation(sim_path, real_db):
+    """顯示進度並產生模擬資料庫。"""
+    global SIM_HINT
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QProgressDialog
+    from scs import simulate
+    dlg = QProgressDialog("準備模擬資料…", None, 0, 100)
+    dlg.setWindowTitle("產生模擬資料")
+    dlg.setWindowModality(Qt.ApplicationModal)
+    dlg.setMinimumDuration(0)
+    dlg.setMinimumWidth(420)
+    dlg.show()
+
+    def progress(pct, text):
+        dlg.setValue(pct)
+        dlg.setLabelText(text)
+        QApplication.processEvents()
+    simulate.generate(sim_path, progress=progress, license_from=real_db if real_db.exists() else None)
+    dlg.close()
+    SIM_HINT = sim_hint()
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=str(DEFAULT_DB))
+    ap.add_argument("--simulate", action="store_true", help="產生並開啟模擬資料")
     args, qt_args = ap.parse_known_args()
+    real_db = Path(args.db)
+    if args.simulate:
+        args.db = str(real_db.parent / "simulation.db")
     Path(args.db).parent.mkdir(parents=True, exist_ok=True)
 
     if sys.platform == "win32":   # 工作列顯示本程式圖示，而不是 Python 的
@@ -65,6 +103,10 @@ def main():
     app.setApplicationName("音樂教室點名系統")
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     install_error_handler(Path(args.db).parent / "error.log")
+    if args.simulate:
+        apply_theme(app)
+        if not build_simulation(Path(args.db), real_db):
+            return 0
     conn = db.connect(args.db)
     from scs.services.prefs import get_prefs
     apply_theme(app, get_prefs(conn))
@@ -74,10 +116,12 @@ def main():
     from scs import auth
     if not auth.has_admin(conn) and SetupAdminDialog(conn).exec() != SetupAdminDialog.Accepted:
         return 0
-    login = LoginDialog(conn)
+    login = LoginDialog(conn, "模擬資料" if args.simulate else "登入", SIM_HINT if args.simulate else None)
     if login.exec() != LoginDialog.Accepted:
         return 0
     win = MainWindow(conn, login.session, activity)
+    if args.simulate:
+        win.setWindowTitle("音樂教室點名系統【模擬資料｜每次開啟都會重新產生，不影響正式資料】")
     win.show()
     return app.exec()
 

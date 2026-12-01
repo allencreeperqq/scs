@@ -95,6 +95,11 @@ def _room_reasons(conn, course_type_id, room_id, d, start_time, ignore=-1):
     if conn.execute(f"SELECT 1 FROM lessons WHERE room_id = ? AND lesson_date = ? AND start_time = ? "
                     f"AND status IN ({occ}) AND id != ?", (room_id, d, start_time, ignore)).fetchone():
         out.append(f"教室 {room['name']} 在 {d} {start_time} 已被使用")
+    if room["kind"] == "band":
+        from .rentals import booked_slots
+        rent = booked_slots(conn, room_id, d).get(start_time)
+        if rent:
+            out.append(f"練團室 {room['name']} 在 {d} {start_time} 已租給 {rent['renter_name']}")
     return out
 
 
@@ -103,7 +108,7 @@ def unavailable_room_reasons(conn, enrollment_id, lesson_date, start_time, ignor
     ct = conn.execute("SELECT course_type_id FROM enrollments WHERE id = ?", (enrollment_id,)).fetchone()[0]
     d = clock.parse_date(lesson_date).isoformat()
     out = []
-    for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY name"):
+    for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY kind = 'band', name"):
         reasons = _room_reasons(conn, ct, r["id"], d, start_time, ignore_lesson_id or -1)
         if reasons:
             out += reasons
@@ -118,7 +123,7 @@ def available_rooms(conn, enrollment_id, lesson_date, start_time, ignore_lesson_
     """建議可用教室：設備符合且該時段空著。"""
     ct = conn.execute("SELECT course_type_id FROM enrollments WHERE id = ?", (enrollment_id,)).fetchone()[0]
     d = clock.parse_date(lesson_date).isoformat()
-    return [r for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY name")
+    return [r for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY kind = 'band', name")
             if not _room_reasons(conn, ct, r["id"], d, start_time, ignore_lesson_id or -1)]
 
 

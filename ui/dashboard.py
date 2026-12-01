@@ -3,7 +3,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from scs import clock, guard
-from scs.services import admin, leave, lessons, review
+from scs.services import admin, handover, leave, lessons, rentals, review
 from ui import alerts
 from ui.notify_dialog import NotifyDialog
 from ui.review_dialog import ReviewDialog
@@ -158,6 +158,42 @@ class Dashboard(QWidget):
                 v.addWidget(b)
         v.addStretch()
         g.addWidget(c, row0 + 2, 1)
+
+        # 交接事項
+        c, v = card("交接事項（未完成）")
+        notes = [n for n in handover.list_notes(self.conn, 0, now) if n["done_at"] is None]
+        if not notes:
+            v.addWidget(QLabel("沒有未完成的交接事項"))
+        for n in notes[:5]:
+            lab = QLabel(f"・{n['content'][:60]}{'…' if len(n['content']) > 60 else ''}"
+                         f"　<span style='color:#667'>（{n['author']} {n['created_at'][5:16]}）</span>")
+            lab.setWordWrap(True)
+            v.addWidget(lab)
+        b = QPushButton("前往交接事項")
+        b.clicked.connect(lambda: self.goto("交接事項"))
+        v.addWidget(b)
+        v.addStretch()
+        g.addWidget(c, row0 + 3, 0)
+
+        # 今日團室租借
+        c, v = card(f"今日團室租借（{today.isoformat()}）")
+        rent = rentals.rentals_between(self.conn, today, today)
+        if not rent:
+            v.addWidget(QLabel("今天沒有租借"))
+        for x in rent[:8]:
+            v.addWidget(QLabel(f"{x['start_time']}–{rentals.end_time(x['start_time'], x['hours'])}　{x['room']}　"
+                               f"{x['renter_name']}　<span style='color:#667'>{rentals.ATTENDED_LABELS[x['attended']]}</span>"))
+        b = QPushButton("前往團室租借")
+        b.clicked.connect(lambda: self.goto("團室租借"))
+        v.addWidget(b)
+        v.addStretch()
+        g.addWidget(c, row0 + 3, 1)
+
+    def goto(self, page):
+        win = self.window()
+        for i, (name, _) in enumerate(getattr(win, "pages", [])):
+            if name == page:
+                win.nav.setCurrentRow(i)
 
     def open_review(self, day=None):
         win = self.window()

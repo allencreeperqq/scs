@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBox
                                QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from scs.db import get_setting, set_setting
-from scs.services import lessons, people, prefs as prefs_svc
+from scs.services import lessons, people, prefs as prefs_svc, rentals as rentals_svc
 from ui.lesson_dialog import LessonDialog
 from ui.schedule_dialog import ScheduleDialog
 from ui.style import LESSON_COLORS
@@ -46,6 +46,32 @@ class LessonChip(QPushButton):
                         f"{r['student']}／{r['teacher']}／{r['room']}\n"
                         f"簽到：{marks}　狀態：{lessons.STATUS_LABELS[r['status']]}")
         self.lesson_id = r["id"]
+
+
+RENTAL_COLORS = {None: ("#f3e8ff", "#5b2a86"), 1: ("#e6dcf5", "#3d1f63"), 0: ("#eeeeee", "#888888")}
+
+
+class RentalChip(QPushButton):
+    """練團室租借方塊（紫色）。多小時的租借在後面的時段顯示「（續）」。"""
+
+    def __init__(self, x, first=True, compact=False, font_px=12):
+        mark = {None: "", 1: "　✔有來", 0: "　✘沒來"}[x["attended"]]
+        end = rentals_svc.end_time(x["start_time"], x["hours"])
+        if compact:
+            text = f"{x['start_time']} 🎸{x['renter_name']}"
+        elif first:
+            text = f"🎸 租借｜{x['renter_name']}{mark}\n{x['start_time']}–{end}・{x['room']}"
+        else:
+            text = f"🎸 {x['renter_name']}（續）"
+        super().__init__(text)
+        bg, fg = RENTAL_COLORS[x["attended"]]
+        self.setStyleSheet(f"QPushButton{{background:{bg};color:{fg};text-align:left;padding:3px 6px;"
+                           f"border:1px dashed {fg};border-radius:4px;font-size:{font_px}px;}}"
+                           f"QPushButton:hover{{border:2px solid {fg};}}")
+        self.setToolTip(f"練團室租借 {x['rental_date']} {x['start_time']}–{end}（{x['hours']} 小時）\n"
+                        f"{x['renter_name']}　{x['renter_phone']}\n{x['room']}　"
+                        f"{rentals_svc.ATTENDED_LABELS[x['attended']]}")
+        self.rental_id = x["id"]
 
 
 class CalendarPage(QWidget):
@@ -163,6 +189,27 @@ class CalendarPage(QWidget):
         kw = self.f_student.text().strip()
         return [r for r in rows if kw in r["student"]] if kw else rows
 
+    def show_rentals(self):
+        """依老師／課程／學生篩選時不顯示租借。"""
+        return not (self.f_teacher.currentData() or self.f_instr.currentData() or self.f_student.text().strip())
+
+    def query_rentals(self, start, end):
+        if not self.show_rentals():
+            return []
+        return rentals_svc.rentals_between(self.conn, start, end, room_id=self.f_room.currentData())
+
+    def rental_cells(self, sl, start, end, col_of):
+        """回傳 {(row, col): [("rental", 租借, 是否第一段)]}；col_of(租借) → 欄位（None 表示不顯示）。"""
+        out = {}
+        for x in self.query_rentals(start, end):
+            col = col_of(x)
+            if col is None or x["start_time"] not in sl:
+                continue
+            i = sl.index(x["start_time"])
+            for k, s in enumerate(sl[i:i + x["hours"]]):
+                out.setdefault((i + k, col), []).append(("rental", x, k == 0))
+        return out
+
     # ----- 導覽 -----
     def set_mode(self, m, day=None):
         self.mode = m
@@ -190,7 +237,7 @@ class CalendarPage(QWidget):
             b.setChecked(m == self.mode)
         self.day_cols.setVisible(self.mode == "day")
         self.hint.setText({
-            "day": "點課堂方塊可簽到／請假／調課；雙擊空白格可在該時段（該教室）新增課堂。拖曳表頭分隔線可調整欄寬與列高。",
+            "day": "點課堂方塊可簽到／請假／調課；雙擊空白格可在該時段（該教室）新增課堂，練團室欄則是新增租借。紫色方塊是團室租借。拖曳表頭分隔線可調整欄寬與列高。",
             "week": "點課堂方塊可簽到／請假／調課；雙擊空白格新增課堂；雙擊上方日期切到日檢視。拖曳表頭分隔線可調整欄寬與列高。",
             "month": "點課堂方塊可簽到／請假／調課；雙擊日期切到該天的日檢視。拖曳表頭分隔線可調整欄寬與列高。",
         }[self.mode])
@@ -295,8 +342,13 @@ class CalendarPage(QWidget):
         c.clicked.connect(lambda _=False, lid=r["id"]: self.open_lesson(lid))
         return c
 
+    def rental_chip(self, x, first=True, compact=False):
+        c = RentalChip(x, first, compact, max(10, self.prefs["font_size"] - 2))
+        c.clicked.connect(lambda _=False, rid=x["id"]: self.open_rental(rid))
+        return c
+
     def fill_grid(self, sl, ncols, cells):
-        """cells：{(row, col): [lesson, ...]}"""
+        """cells：{(row, col): [lesson 或 ("rental", 租借, 是否第一段), ...]}"""
         t = self.table
         per_chip = 46 if self.prefs["chip_detail"] == "full" else 30
         for ri in range(len(sl)):
@@ -311,7 +363,10 @@ class CalendarPage(QWidget):
                 v.setContentsMargins(2, 2, 2, 2)
                 v.setSpacing(2)
                 for r in rs:
-                    v.addWidget(self.chip(r))
+                    if isinstance(r, tuple):
+                        v.addWidget(self.rental_chip(r[1], r[2]))
+                    else:
+                        v.addWidget(self.chip(r))
                 t.setCellWidget(ri, ci, w)
             t.setRowHeight(ri, max(self.prefs["week_row_height"], per_chip * most + 6))
 
@@ -331,6 +386,11 @@ class CalendarPage(QWidget):
                     if self.f_teacher.currentData() in (None, t["id"])]
             key = "teacher_id"
         known = {c[0] for c in cols}
+        if by == "room":
+            for r in self.query_rentals(d, d):      # 練團室有租借也要有欄
+                if r["room_id"] not in known:
+                    cols.append((r["room_id"], r["room"]))
+                    known.add(r["room_id"])
         for r in rows:                  # 已封存的教室／老師仍有課時也要顯示
             if r[key] not in known:
                 cols.append((r[key], r["room"] if by == "room" else r["teacher"]))
@@ -347,6 +407,9 @@ class CalendarPage(QWidget):
         for r in rows:
             if r["start_time"] in sl:
                 cells.setdefault((sl.index(r["start_time"]), index[r[key]]), []).append(r)
+        if by == "room":
+            for k, v in self.rental_cells(sl, d, d, lambda x: index.get(x["room_id"])).items():
+                cells.setdefault(k, []).extend(v)
         self.fill_grid(sl, len(cols), cells)
 
     # ----- 週檢視 -----
@@ -370,6 +433,9 @@ class CalendarPage(QWidget):
             d = date.fromisoformat(r["lesson_date"])
             if r["start_time"] in sl and d in days:
                 cells.setdefault((sl.index(r["start_time"]), days.index(d)), []).append(r)
+        col_of = lambda x: days.index(date.fromisoformat(x["rental_date"])) if date.fromisoformat(x["rental_date"]) in days else None
+        for k, v in self.rental_cells(sl, days[0], days[-1], col_of).items():
+            cells.setdefault(k, []).extend(v)
         self.fill_grid(sl, len(days), cells)
 
     # ----- 月檢視 -----
@@ -383,6 +449,9 @@ class CalendarPage(QWidget):
         by_day = {}
         for r in self.query(start, start + timedelta(days=weeks * 7 - 1)):
             by_day.setdefault(r["lesson_date"], []).append(r)
+        rent_day = {}
+        for x in self.query_rentals(start, start + timedelta(days=weeks * 7 - 1)):
+            rent_day.setdefault(x["rental_date"], []).append(x)
         t = self.table
         t.clear()
         t.setRowCount(weeks)
@@ -408,6 +477,11 @@ class CalendarPage(QWidget):
                 v.addWidget(self.chip(r, compact=True))
             if len(rs) > limit:
                 v.addWidget(QLabel(f"…還有 {len(rs) - limit} 堂（雙擊看當天）"))
+            rent = rent_day.get(d.isoformat(), [])
+            for x in rent[:2]:
+                v.addWidget(self.rental_chip(x, compact=True))
+            if len(rent) > 2:
+                v.addWidget(QLabel(f"…還有 {len(rent) - 2} 筆租借"))
             v.addStretch()
             t.setCellWidget(i // 7, i % 7, w)
             self.month_cells[(i // 7, i % 7)] = d
@@ -429,6 +503,10 @@ class CalendarPage(QWidget):
             room = None
             if self.day_cols.currentData() == "room" and col < len(self.columns):
                 room = self.columns[col][0]
+                kind = self.conn.execute("SELECT kind FROM rooms WHERE id = ?", (room,)).fetchone()
+                if kind and kind[0] == "band":
+                    self.new_rental(self.anchor, sl[row], room)
+                    return
             self.new_lesson(self.anchor, sl[row], room)
 
     def new_lesson(self, day=None, slot=None, room_id=None):
@@ -441,6 +519,19 @@ class CalendarPage(QWidget):
         d = ScheduleDialog(self.conn, self.get_session(), "new", day=day or (self.anchor if self.mode == "day" else None),
                            slot=slot, parent=self, room_id=room_id)
         if d.exec():
+            self.refresh()
+            self.changed.emit()
+
+    def new_rental(self, day=None, slot=None, room_id=None):
+        from ui.rentals_page import RentalDialog
+        d = RentalDialog(self.conn, self.get_session(), day=day, slot=slot, room_id=room_id, parent=self)
+        if d.exec() and d.changed:
+            self.refresh()
+            self.changed.emit()
+
+    def open_rental(self, rental_id):
+        from ui.rentals_page import open_rental
+        if open_rental(self.conn, self.get_session(), rental_id, self):
             self.refresh()
             self.changed.emit()
 

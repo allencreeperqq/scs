@@ -13,7 +13,7 @@ STAFF_PERMS = frozenset({
     "student_create", "student_update", "student_archive",
     "teacher_create", "teacher_update",
     "payment_create", "extension_request",
-    "review_sign", "report_export",
+    "review_sign", "report_export", "rental", "handover",
 })
 # 管理員（第二級）：日常營運上需要主管決定的事
 MANAGER_PERMS = frozenset({

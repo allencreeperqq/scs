@@ -1,4 +1,4 @@
--- 音樂教室上課點名系統 資料庫結構 v2（v2：新增「管理員」角色 manager）
+-- 音樂教室上課點名系統 資料庫結構 v3（v2：新增「管理員」角色 manager；v3：練團室租借、交接事項）
 -- 時間一律存本地時間字串：日期 'YYYY-MM-DD'，時間戳 'YYYY-MM-DD HH:MM:SS'
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS rooms (
     id              INTEGER PRIMARY KEY,
     name            TEXT NOT NULL UNIQUE,
     equipment_tags  TEXT NOT NULL DEFAULT '',   -- 逗號分隔，例如 'piano,amp'
-    is_active       INTEGER NOT NULL DEFAULT 1
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    kind            TEXT NOT NULL DEFAULT 'lesson' CHECK (kind IN ('lesson', 'band'))  -- band = 練團室（可租借）
 );
 
 CREATE TABLE IF NOT EXISTS teachers (
@@ -182,6 +183,38 @@ CREATE TABLE IF NOT EXISTS daily_reviews (
     reviewed_at  TEXT NOT NULL,
     is_late      INTEGER NOT NULL DEFAULT 0,
     late_reason  TEXT
+);
+
+-- 練團室租借（v3）。一次租 hours 個連續時段（每段 1 小時，從 30 分開始）
+CREATE TABLE IF NOT EXISTS rentals (
+    id             INTEGER PRIMARY KEY,
+    room_id        INTEGER NOT NULL REFERENCES rooms(id),
+    rental_date    TEXT NOT NULL,
+    start_time     TEXT NOT NULL,
+    hours          INTEGER NOT NULL CHECK (hours BETWEEN 1 AND 12),
+    renter_name    TEXT NOT NULL,
+    renter_phone   TEXT NOT NULL,
+    note           TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'booked' CHECK (status IN ('booked', 'cancelled')),
+    attended       INTEGER,            -- NULL 尚未確認 / 1 有來練 / 0 沒來
+    attended_at    TEXT,
+    attended_by    INTEGER REFERENCES users(id),
+    cancel_reason  TEXT,
+    created_by     INTEGER NOT NULL REFERENCES users(id),
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_rentals_date ON rentals(rental_date, start_time);
+
+-- 交接事項（v3）：職員之間留言、待辦，可標記完成
+CREATE TABLE IF NOT EXISTS handover_notes (
+    id          INTEGER PRIMARY KEY,
+    content     TEXT NOT NULL,
+    created_by  INTEGER NOT NULL REFERENCES users(id),
+    created_at  TEXT NOT NULL,
+    done_at     TEXT,
+    done_by     INTEGER REFERENCES users(id),
+    deleted_at  TEXT,
+    deleted_by  INTEGER REFERENCES users(id)
 );
 
 -- 稽核日誌：只增不改，hash chain 防竄改。summary 非 NULL 者列入月度摘要頁

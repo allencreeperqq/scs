@@ -45,13 +45,16 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "建立桌面捷徑"; GroupDescription: "捷徑："
+Name: "simicon"; Description: "建立「模擬資料」桌面捷徑（測試用）"; GroupDescription: "捷徑："; Flags: unchecked
 
 [Files]
 Source: "..\dist\SCS\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\SCS.exe"
+Name: "{group}\{#AppName}（模擬資料）"; Filename: "{app}\SCS.exe"; Parameters: "--simulate"; Comment: "1000 位學生的模擬資料，每次開啟重新產生，不影響正式資料"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\SCS.exe"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}（模擬資料）"; Filename: "{app}\SCS.exe"; Parameters: "--simulate"; Tasks: simicon
 
 [Run]
 Filename: "{app}\SCS.exe"; Description: "立即開啟{#AppName}"; Flags: nowait postinstall skipifsilent

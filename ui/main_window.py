@@ -14,6 +14,8 @@ from ui.dashboard import Dashboard
 from ui.login import LoginDialog
 from ui.people_pages import StudentsPage, TeachersPage
 from ui.reports_page import ReportsPage
+from ui.handover_page import HandoverPage
+from ui.rentals_page import RentalsPage
 from ui.review_dialog import ReviewDialog
 from ui.settings_page import SettingsPage
 from ui.style import apply_prefs
@@ -86,6 +88,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(30_000)
         payments.log_expired_payments(conn)
+        self.export_history()
         self.fetcher = RevocationFetcher(conn, self)
         self.fetcher.updated.connect(lambda changed, _msg: changed and self.switch(self.stack.currentIndex()))
         self.fetcher.start()
@@ -102,6 +105,7 @@ class MainWindow(QMainWindow):
         self.nav.clear()
         gs = self.get_session
         self.pages = [("首頁", Dashboard(self.conn, gs)), ("日曆", CalendarPage(self.conn, gs)),
+                      ("團室租借", RentalsPage(self.conn, gs)), ("交接事項", HandoverPage(self.conn, gs)),
                       ("學生", StudentsPage(self.conn, gs)), ("老師", TeachersPage(self.conn, gs)),
                       ("報表", ReportsPage(self.conn, gs)), ("設定", SettingsPage(self.conn, gs))]
         if any(self.session.can(p) for p in ADMIN_TAB_PERMS):
@@ -143,7 +147,16 @@ class MainWindow(QMainWindow):
     def on_changed(self):
         self.update_status()
 
+    def update_badges(self):
+        """左側選單「交接事項」顯示未完成件數。"""
+        from scs.services import handover
+        n = handover.open_count(self.conn)
+        for i, (name, _) in enumerate(self.pages):
+            if name == "交接事項" and i < self.nav.count():
+                self.nav.item(i).setText(f"交接事項（{n}）" if n else "交接事項")
+
     def update_status(self):
+        self.update_badges()
         st = guard.status(self.conn)
         reasons = st.reasons()
         self.banner.setVisible(bool(reasons))     # 授權到期倒數不顯示
@@ -160,11 +173,27 @@ class MainWindow(QMainWindow):
             return
         self.update_status()
         payments.log_expired_payments(self.conn, now)
+        self.export_history(now)
         snoozed = self.review_snoozed_until and now < self.review_snoozed_until
         if (self.prefs["review_popup"] and not self.review_open and not snoozed
                 and review.is_review_due(self.conn, now)):
             if not self.open_review(auto=True):
                 self.review_snoozed_until = now + timedelta(minutes=REVIEW_REMIND_MINUTES)
+
+    def export_history(self, now=None):
+        """每月自動匯出總表到 history 資料夾；失敗只記錄，不影響使用。"""
+        from ui import history
+        try:
+            if history.months_due(self.conn, (now or clock.now()).date()):
+                history.export_due(self.conn, now)
+        except Exception as e:      # noqa: BLE001 — 匯出失敗不能讓程式停住
+            import traceback
+            path = history.db_path(self.conn)
+            if path:
+                with open(path.parent / "error.log", "a", encoding="utf-8") as f:
+                    f.write(f"===== 自動匯出總表失敗 {clock.ts(clock.now())}\n{traceback.format_exc()}\n")
+            self.banner.setVisible(True)
+            self.banner.setText(f"⚠ 自動匯出上個月總表失敗：{e}（詳見 error.log）")
 
     def open_review(self, day=None, auto=False):
         """開啟核對視窗。整個程式同一時間只會有一個核對視窗（自動跳出與手動開啟共用這裡）。
