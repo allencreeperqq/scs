@@ -1,5 +1,6 @@
 """學生、老師建檔頁（需求 2、6a）。"""
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QPushButton,
                                QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -8,7 +9,7 @@ from scs import clock
 from scs.services import payments, people
 from ui import alerts
 from ui.notify_dialog import mask
-from ui.util import clear_layout
+from ui.util import clear_layout, enter_confirms
 
 
 def table(headers):
@@ -51,6 +52,8 @@ class FormDialog(QDialog):
         row.addWidget(c)
         row.addWidget(ok)
         lay.addLayout(row)
+        enter_confirms(ok, c)     # Enter = 確定（之前 Enter 會按到「取消」）
+        self.ok_button = ok
 
     def text(self, key):
         return self.w[key].text().strip()
@@ -77,6 +80,11 @@ class StudentsPage(QWidget):
         self.search.setPlaceholderText("搜尋姓名或電話後四碼")
         self.search.textChanged.connect(self.refresh)
         bar.addWidget(self.search)
+        self.status_filter = QComboBox()
+        for text, val in (("全部學生", None), ("在學（不含休）", False), ("只看「休」", True)):
+            self.status_filter.addItem(text, val)
+        self.status_filter.currentIndexChanged.connect(self.refresh)
+        bar.addWidget(self.status_filter)
         self.count = QLabel()
         bar.addWidget(self.count)
         bar.addStretch()
@@ -87,7 +95,7 @@ class StudentsPage(QWidget):
         lay.addLayout(bar)
 
         split = QSplitter(Qt.Horizontal)
-        self.table = table(["姓名", "年齡", "電話", "剩餘堂數", "最近到期日"])
+        self.table = table(["姓名", "狀態", "年齡", "電話", "剩餘堂數", "最近到期日"])
         self.table.itemSelectionChanged.connect(self.show_detail)
         split.addWidget(self.table)
         self.detail = QFrame()
@@ -100,13 +108,20 @@ class StudentsPage(QWidget):
 
     def refresh(self):
         today = clock.now().date()
-        self.rows = people.search_students(self.conn, self.search.text().strip(), limit=2000)
+        self.rows = people.search_students(self.conn, self.search.text().strip(), limit=2000,
+                                           on_leave=self.status_filter.currentData())
         data = []
         for s in self.rows:
             sm = payments.student_summary(self.conn, s["id"], today)
-            data.append([s["name"], people.age(s["birthday"], today) or "", mask(s["phone"]), sm["remaining"],
-                         sm["next_expiry"] or ""])
+            data.append([s["name"], "休" if s["on_leave_at"] else "", people.age(s["birthday"], today) or "",
+                         mask(s["phone"]), sm["remaining"], sm["next_expiry"] or ""])
         fill(self.table, data)
+        for i, s in enumerate(self.rows):            # 「休」標籤：灰底橘字
+            if s["on_leave_at"]:
+                it = self.table.item(i, 1)
+                it.setForeground(QColor("#ffffff"))
+                it.setBackground(QColor("#d9822b"))
+                it.setTextAlignment(Qt.AlignCenter)
         self.count.setText(f"共 {len(self.rows)} 人")
         self.show_detail()
 
@@ -126,9 +141,16 @@ class StudentsPage(QWidget):
             return
         today = clock.now().date()
         sm = payments.student_summary(self.conn, s["id"], today)
-        h = QLabel(s["name"])
+        h = QLabel(s["name"] + ("　<span style='background:#d9822b;color:white;padding:2px 8px;"
+                                "border-radius:4px;'>休</span>" if s["on_leave_at"] else ""))
         h.setObjectName("h1")
         self.dl.addWidget(h)
+        if s["on_leave_at"]:
+            lv = QLabel(f"自 {s['on_leave_at'][:10]} 起「休」：{s['on_leave_reason'] or ''}。"
+                        "資料保留，但不能排課，報表的學生堂數也不會列出。")
+            lv.setWordWrap(True)
+            lv.setStyleSheet("color:#d9822b;")
+            self.dl.addWidget(lv)
         info = QLabel(f"生日：{s['birthday'] or '—'}（{people.age(s['birthday'], today) or '—'} 歲）　"
                       f"電話：{s['phone'] or '—'}\n聯絡方式：{s['contact'] or '—'}　監護人：{s['guardian'] or '—'}\n"
                       f"備註：{s['note'] or '—'}")
@@ -160,8 +182,9 @@ class StudentsPage(QWidget):
         self.dl.addWidget(et)
 
         btns = QHBoxLayout()
+        leave_btn = ("復課（取消休）", self.resume, None) if s["on_leave_at"] else ("設為「休」", self.set_on_leave, None)
         for text, fn, kind in (("編輯資料", self.edit, None), ("報名課程", self.enroll, None),
-                               ("繳費", self.pay, "primary"), ("刪除學生", self.archive, "danger")):
+                               ("繳費", self.pay, "primary"), leave_btn, ("刪除學生", self.archive, "danger")):
             b = QPushButton(text)
             if kind:
                 b.setProperty("kind", kind)
@@ -185,10 +208,22 @@ class StudentsPage(QWidget):
         hl.addWidget(has_bd)
         hl.addWidget(bd)
         g = lambda k: s[k] if s else ""
-        d = FormDialog(title, [("name", "姓名 *", line(g("name"))), ("birthday", "生日", box),
-                               ("phone", "電話", line(g("phone"))), ("contact", "LINE／其他聯絡", line(g("contact"))),
-                               ("guardian", "監護人／緊急聯絡", line(g("guardian"))), ("note", "備註", line(g("note")))],
-                       self)
+        fields = [("name", "姓名 *", line(g("name"))), ("birthday", "生日", box),
+                  ("phone", "電話", line(g("phone"))), ("contact", "LINE／其他聯絡", line(g("contact"))),
+                  ("guardian", "監護人／緊急聯絡", line(g("guardian"))), ("note", "備註", line(g("note")))]
+        told = None
+        if s is None:            # 新增學生：提醒要告知學生的事項（文字可在「設定」修改）
+            from scs.services.prefs import get_prefs
+            notice = QLabel("📢 " + get_prefs(self.conn)["new_student_notice"])
+            notice.setWordWrap(True)
+            notice.setStyleSheet("background:#fff4d6;color:#6b4e00;border:1px solid #e0b84f;border-radius:4px;"
+                                 "padding:8px;font-weight:bold;")
+            told = QCheckBox("我已告知學生（必勾）")
+            fields += [("notice", "提醒", notice), ("told", "", told)]
+        d = FormDialog(title, fields, self)
+        if told is not None:
+            d.ok_button.setEnabled(False)
+            told.toggled.connect(d.ok_button.setEnabled)
         if d.exec() != QDialog.Accepted:
             return None
         return {"name": d.text("name"), "phone": d.text("phone"), "contact": d.text("contact"),
@@ -207,6 +242,30 @@ class StudentsPage(QWidget):
         if v and alerts.confirm(self, "修改學生資料", f"確定修改「{s['name']}」的資料？"):
             if alerts.run(self, people.update_student, self.conn, self.get_session(), s["id"], success="已更新", **v)[0]:
                 self.refresh()
+
+    def set_on_leave(self):
+        s = self.current()
+        reason, ok = QInputDialog.getText(self, "設為「休」", f"{s['name']} 要長期不來上課的原因（例如：出國半年）：")
+        if not ok:
+            return
+        future = self.conn.execute(
+            "SELECT COUNT(*) FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "
+            "WHERE e.student_id = ? AND l.status = 'scheduled' AND l.lesson_date >= ?",
+            (s["id"], clock.now().date().isoformat())).fetchone()[0]
+        detail = (f"還有 {future} 堂未上的課會一併取消（堂數保留、可日後復課再排；但繳費到期日不會延長）。\n"
+                  if future else "") + "資料會保留，但不能排課，之後的報表學生堂數不會列出這位學生。"
+        if alerts.confirm_important(self, "設為「休」", f"確定把「{s['name']}」設為「休」？", detail):
+            if alerts.run(self, people.set_on_leave, self.conn, self.get_session(), s["id"], reason,
+                          cancel_future=True, success="已設為「休」")[0]:
+                self.refresh()
+                self.changed.emit()
+
+    def resume(self):
+        s = self.current()
+        if alerts.confirm(self, "復課", f"「{s['name']}」恢復上課（取消「休」）？之後就可以重新排課。"):
+            if alerts.run(self, people.resume_student, self.conn, self.get_session(), s["id"], success="已復課")[0]:
+                self.refresh()
+                self.changed.emit()
 
     def enroll(self):
         s = self.current()
@@ -286,23 +345,28 @@ class TeachersPage(QWidget):
         bar.addWidget(h)
         bar.addStretch()
         for text, fn, kind in (("＋ 新增老師", self.add, "primary"), ("編輯資料", self.edit, None),
-                               ("設定可教課程", self.courses, None), ("刪除老師", self.archive, "danger")):
+                               ("設定可教課程", self.courses, None), ("設定顏色", self.set_color, None),
+                               ("刪除老師", self.archive, "danger")):
             b = QPushButton(text)
             if kind:
                 b.setProperty("kind", kind)
             b.clicked.connect(fn)
             bar.addWidget(b)
         lay.addLayout(bar)
-        self.table = table(["姓名", "電話", "聯絡方式", "可教課程", "備註"])
+        self.table = table(["顏色", "姓名", "電話", "聯絡方式", "可教課程", "備註"])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+        self.table.setColumnWidth(0, 50)
         lay.addWidget(self.table)
         self.refresh()
 
     def refresh(self):
         self.rows = people.list_teachers(self.conn)
         labels = {c["id"]: f"{c['instrument']}{'一二三'[c['level'] - 1]}" for c in people.list_course_types(self.conn)}
-        fill(self.table, [[t["name"], mask(t["phone"]), t["contact"],
+        fill(self.table, [["", t["name"], mask(t["phone"]), t["contact"],
                            "、".join(labels.get(c, "?") for c in people.teacher_course_ids(self.conn, t["id"])),
                            t["note"]] for t in self.rows])
+        for i, t in enumerate(self.rows):    # 日曆課堂方塊的外框顏色
+            self.table.item(i, 0).setBackground(QColor(people.teacher_color(t["id"], t["color"])))
 
     def current(self):
         r = self.table.currentRow()
@@ -327,6 +391,7 @@ class TeachersPage(QWidget):
         ok.setProperty("kind", "primary")
         ok.clicked.connect(dlg.accept)
         lay.addWidget(ok)
+        enter_confirms(ok)
         if dlg.exec() != QDialog.Accepted:
             return None
         return [cid for cb, cid in boxes if cb.isChecked()]
@@ -357,6 +422,18 @@ class TeachersPage(QWidget):
                           phone=d.text("phone"), contact=d.text("contact"), note=d.text("note"), success="已更新")[0]:
                 self.refresh()
                 self.changed.emit()
+
+    def set_color(self):
+        t = self.current()
+        if not t:
+            return
+        from PySide6.QtWidgets import QColorDialog
+        c = QColorDialog.getColor(QColor(people.teacher_color(t["id"], t["color"])), self,
+                                  f"{t['name']} 的顏色（日曆課堂方塊外框）")
+        if c.isValid() and alerts.run(self, people.update_teacher, self.conn, self.get_session(), t["id"],
+                                      color=c.name(), success="已更新顏色")[0]:
+            self.refresh()
+            self.changed.emit()
 
     def courses(self):
         t = self.current()

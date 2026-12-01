@@ -43,7 +43,8 @@ def expiring_soon(conn, today, days=14):
     from . import payments
     out = []
     for r in conn.execute("SELECT p.id, s.name AS student FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
-                          "JOIN students s ON s.id = e.student_id WHERE s.archived_at IS NULL AND p.expired_logged = 0"):
+                          "JOIN students s ON s.id = e.student_id WHERE s.archived_at IS NULL AND s.on_leave_at IS NULL "
+                          "AND p.expired_logged = 0"):
         b = payments.balance(conn, r["id"], today)
         if not b.expired and b.valid_until <= today + timedelta(days=days) and b.unscheduled > 0:
             out.append({"student": r["student"], "valid_until": b.valid_until, "unscheduled": b.unscheduled})

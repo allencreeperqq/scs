@@ -1,7 +1,7 @@
 """設定頁：調整整體顯示（字體、日曆、顏色）與操作（自動登出、核對提醒）。管理員以上可修改。"""
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from scs.services import prefs as P
 from ui import alerts
@@ -86,6 +86,7 @@ class SettingsPage(QWidget):
         self.fields = {}
 
         f = self.group("外觀")
+        self.add(f, "theme", "主題", combo([("淺色", "light"), ("午夜模式（深色）", "dark")], p["theme"]))
         self.add(f, "font_size", "字體大小", spin(*P.RANGES["font_size"], p["font_size"], " px"))
         self.add(f, "nav_width", "左側選單寬度", spin(*P.RANGES["nav_width"], p["nav_width"], " px"))
 
@@ -97,6 +98,13 @@ class SettingsPage(QWidget):
         self.add(f, "chip_detail", "課堂方塊內容",
                  combo([("詳細（學生、課程、簽到、老師、教室）", "full"), ("簡潔（只有學生與課程）", "compact")],
                        p["chip_detail"]))
+        self.add(f, "chip_overlap", "同時段多堂課的方塊重疊",
+                 spin(*P.RANGES["chip_overlap"], p["chip_overlap"], " %"))
+        tb = QCheckBox("課堂方塊外框用老師的顏色（老師頁可設定每位老師的顏色）")
+        tb.setChecked(bool(p["teacher_border"]))
+        tb.setEnabled(self.editable)
+        self.fields["teacher_border"] = tb
+        f.addRow(tb)
         self.add(f, "week_row_height", "日／週檢視每個時段的最小高度",
                  spin(*P.RANGES["week_row_height"], p["week_row_height"], " px"))
         self.add(f, "month_row_height", "月檢視每週的高度", spin(*P.RANGES["month_row_height"], p["month_row_height"], " px"))
@@ -125,6 +133,9 @@ class SettingsPage(QWidget):
         self.add(f, "idle_logout_minutes", "閒置自動登出",
                  spin(*P.RANGES["idle_logout_minutes"], p["idle_logout_minutes"], " 分鐘"))
         f.addRow(QLabel("（0 = 不自動登出）"))
+        notice = QPlainTextEdit(p["new_student_notice"])
+        notice.setFixedHeight(70)
+        self.add(f, "new_student_notice", "新增學生時的提醒", notice)
         cb = QCheckBox("21:00 時自動跳出每日核對視窗")
         cb.setChecked(bool(p["review_popup"]))
         cb.setEnabled(self.editable)
@@ -149,6 +160,8 @@ class SettingsPage(QWidget):
                 out[k] = w.currentData()
             elif isinstance(w, QCheckBox):
                 out[k] = int(w.isChecked())
+            elif isinstance(w, QPlainTextEdit):
+                out[k] = w.toPlainText().strip()
         for k, (b1, b2) in self.colors.items():
             out["color_" + k] = f"{b1.color},{b2.color}"
         return out

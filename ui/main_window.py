@@ -15,7 +15,6 @@ from ui.login import LoginDialog
 from ui.people_pages import StudentsPage, TeachersPage
 from ui.reports_page import ReportsPage
 from ui.handover_page import HandoverPage
-from ui.rentals_page import RentalsPage
 from ui.review_dialog import ReviewDialog
 from ui.settings_page import SettingsPage
 from ui.style import apply_prefs
@@ -105,7 +104,7 @@ class MainWindow(QMainWindow):
         self.nav.clear()
         gs = self.get_session
         self.pages = [("首頁", Dashboard(self.conn, gs)), ("日曆", CalendarPage(self.conn, gs)),
-                      ("團室租借", RentalsPage(self.conn, gs)), ("交接事項", HandoverPage(self.conn, gs)),
+                      ("交接事項", HandoverPage(self.conn, gs)),
                       ("學生", StudentsPage(self.conn, gs)), ("老師", TeachersPage(self.conn, gs)),
                       ("報表", ReportsPage(self.conn, gs)), ("設定", SettingsPage(self.conn, gs))]
         if any(self.session.can(p) for p in ADMIN_TAB_PERMS):

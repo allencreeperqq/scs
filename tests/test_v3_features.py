@@ -230,15 +230,16 @@ class TestV3Screens(RentalBase):
 
         w = MainWindow(self.conn, self.staff, ActivityFilter())
         names = [n for n, _ in w.pages]
-        for n in ("團室租借", "交接事項"):
-            self.assertIn(n, names)
+        self.assertIn("交接事項", names)
+        self.assertNotIn("團室租借", names)          # v0.4：團室租借改放在日曆上方
         hp = dict(w.pages)["交接事項"]
         hp.editor.setPlainText("明天早班請先換零錢")
         hp.add()
         self.assertEqual(handover.open_count(self.conn), 1)
         w.update_status()
         self.assertIn("交接事項（1）", [w.nav.item(i).text() for i in range(w.nav.count())])
-        rp = dict(w.pages)["團室租借"]
+        from ui.rentals_page import RentalsPage
+        rp = RentalsPage(self.conn, lambda: self.staff)
         rp.anchor = date(2026, 12, 3)
         rp.refresh()
         self.assertEqual(rp.table.rowCount(), 1)

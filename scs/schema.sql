@@ -1,4 +1,4 @@
--- 音樂教室上課點名系統 資料庫結構 v3（v2：新增「管理員」角色 manager；v3：練團室租借、交接事項）
+-- 音樂教室上課點名系統 資料庫結構 v4（v2：管理員角色；v3：練團室租借、交接事項；v4：老師顏色、學生「休」）
 -- 時間一律存本地時間字串：日期 'YYYY-MM-DD'，時間戳 'YYYY-MM-DD HH:MM:SS'
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS teachers (
     created_at   TEXT NOT NULL,
     archived_at  TEXT,
     archived_by  INTEGER REFERENCES users(id),
-    archive_reason TEXT
+    archive_reason TEXT,
+    color        TEXT             -- 日曆方塊外框顏色 #RRGGBB；NULL = 依編號自動配色
 );
 
 CREATE TABLE IF NOT EXISTS teacher_courses (
@@ -75,7 +76,10 @@ CREATE TABLE IF NOT EXISTS students (
     created_by   INTEGER NOT NULL REFERENCES users(id),
     archived_at  TEXT,
     archived_by  INTEGER REFERENCES users(id),
-    archive_reason TEXT
+    archive_reason TEXT,
+    on_leave_at     TEXT,         -- 「休」：長期不來上課但保留資料；之後的報表不列出
+    on_leave_by     INTEGER REFERENCES users(id),
+    on_leave_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_students_name ON students(name);
 CREATE INDEX IF NOT EXISTS ix_students_phone ON students(phone);

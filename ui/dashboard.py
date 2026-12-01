@@ -183,11 +183,16 @@ class Dashboard(QWidget):
         for x in rent[:8]:
             v.addWidget(QLabel(f"{x['start_time']}–{rentals.end_time(x['start_time'], x['hours'])}　{x['room']}　"
                                f"{x['renter_name']}　<span style='color:#667'>{rentals.ATTENDED_LABELS[x['attended']]}</span>"))
-        b = QPushButton("前往團室租借")
-        b.clicked.connect(lambda: self.goto("團室租借"))
+        b = QPushButton("開啟租借清單")
+        b.clicked.connect(self.open_rentals)
         v.addWidget(b)
         v.addStretch()
         g.addWidget(c, row0 + 3, 1)
+
+    def open_rentals(self):
+        from ui.rentals_page import open_rentals_dialog
+        open_rentals_dialog(self.conn, self.get_session, self)
+        self.refresh()
 
     def goto(self, page):
         win = self.window()

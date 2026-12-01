@@ -1,6 +1,6 @@
 # 音樂教室上課點名系統
 
-規劃文件：[docs/系統規劃.md](docs/系統規劃.md)
+規劃文件：[docs/系統規劃.md](docs/系統規劃.md)　修改紀錄：[CHANGELOG.md](CHANGELOG.md)
 
 ## 目前進度
 
@@ -12,6 +12,8 @@
 | 三級角色（最高管理員／管理員／職員），月報不呈現最高管理員的操作 | ✅ v0.2 |
 | 團室租借（練團室、租借者姓名電話、是否來練）、交接事項、報表剩餘堂數、每月自動匯出總表到 history | ✅ v0.3 |
 | 模擬資料（1000 位學生、20 位老師、兩個月紀錄，開始選單「模擬資料」捷徑或 `--simulate`） | ✅ v0.3 |
+| 報表列印選項、老師顏色外框、同時段方塊重疊、今天標示、學生「休」、午夜模式、新增學生提醒、Enter 確定 | ✅ v0.4 |
+| 開發端授權工具視窗版（`license_app/scs-license`，應用程式選單「SCS 授權工具」） | ✅ v0.4 |
 | 資料移植模板 `templates/` | ⏳ 移植時提供 |
 | Windows 安裝檔（PyInstaller ＋ Inno Setup，GitHub Actions 自動建置） | ✅ 試作版 |
 | 資料庫整庫加密（SQLCipher）、程式碼簽章 | ⏳ 交付前處理 |
@@ -121,6 +123,15 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 （核心層只需要 `cryptography`，系統內建的 Python 即可跑測試。）
 
 ## 授權（開發端）
+
+**視窗版（推薦）**：應用程式選單「SCS 授權工具」，或執行 `license_app/scs-license`。
+可看到每份授權「有效到何時」、簽發、撤銷、產生撤銷清單、檢查授權檔。重新打包：
+
+```bash
+.venv/bin/pyinstaller --noconfirm --onefile --windowed --name scs-license --paths . --hidden-import scs.license --hidden-import scs.license_key --distpath license_app tools/license_gui.py
+```
+
+**指令版**：
 
 完整說明見 `python tools/license_tool.py --help`。私鑰與簽發紀錄放在開發端電腦的 `~/.scs/`，**不可**放進交付給門市的安裝包；私鑰遺失就無法再續約或撤銷，請備份。
 

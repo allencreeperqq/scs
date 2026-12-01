@@ -21,8 +21,13 @@ DEFAULTS = {
     "month_row_height": 150,      # 月檢視每週列高
     "month_max_chips": 4,         # 月檢視每天最多顯示幾堂
     "day_columns": "room",        # 日檢視欄位：room 依教室 / teacher 依老師
+    "chip_overlap": 80,           # 同一時段多堂課時，方塊重疊百分比（0 = 不重疊、整齊往下排）
+    "teacher_border": 1,          # 課堂方塊外框用老師顏色
     "idle_logout_minutes": 0,     # 閒置自動登出（0 = 不自動登出）
     "review_popup": 1,            # 21:00 自動跳出核對視窗
+    "theme": "light",             # light 淺色 / dark 午夜模式
+    "new_student_notice": "請告知學生：每期 4 堂課須在 30 天（一個月）內上完，請假不會延長期限；"
+                          "第三期繳費享有優惠。",
     # 課堂狀態顏色（背景, 文字）
     "color_scheduled": "#e3edf9,#1d3f66",
     "color_partial": "#fff1c9,#6b4e00",
@@ -34,9 +39,11 @@ DEFAULTS = {
 CHOICES = {
     "default_view": ("day", "week", "month"),
     "week_days": (6, 7),
+    "teacher_border": (0, 1),
     "chip_detail": ("full", "compact"),
     "day_columns": ("room", "teacher"),
     "review_popup": (0, 1),
+    "theme": ("light", "dark"),
 }
 RANGES = {
     "font_size": (11, 22),
@@ -45,6 +52,7 @@ RANGES = {
     "month_row_height": (80, 400),
     "month_max_chips": (1, 12),
     "idle_logout_minutes": (0, 240),
+    "chip_overlap": (0, 90),
 }
 
 
@@ -78,6 +86,10 @@ def _validate(key, value):
         lo, hi = RANGES[key]
         if not lo <= value <= hi:
             raise ValidationError(f"{key} 必須介於 {lo} 到 {hi}")
+    if key == "new_student_notice":
+        value = str(value).strip()
+        if len(value) > 300:
+            raise ValidationError("新增學生提醒文字最多 300 字")
     if key.startswith("color_"):
         parts = str(value).split(",")
         if len(parts) != 2 or not all(p.startswith("#") and len(p) == 7 for p in parts):

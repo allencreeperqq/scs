@@ -94,11 +94,17 @@ class RentalDialog(QDialog):
         close = QPushButton("關閉" if r else "取消")
         close.clicked.connect(self.reject)
         row.addWidget(close)
+        others = [close] + ([c] if r and r["status"] == "booked" else [])
         if not r or r["status"] == "booked":
             ok = QPushButton("儲存修改" if r else "登記租借")
             ok.setProperty("kind", "primary")
             ok.clicked.connect(self.save)
             row.addWidget(ok)
+            from ui.util import enter_confirms
+            enter_confirms(ok, *others)
+        else:
+            for b in others:
+                b.setAutoDefault(False)
         lay.addLayout(row)
         if self.room.count() == 0:
             self.info.setText("⚠ 還沒有練團室。請管理員以上到「系統管理 → 教室與時段」新增教室並設為「練團室」。")
@@ -228,6 +234,7 @@ class RentalsPage(QWidget):
                 it = QTableWidgetItem(str(v or ""))
                 if r["status"] == "booked":
                     it.setBackground(_color(r["attended"]))
+                    it.setForeground(_color_text())
                 t.setItem(i, j, it)
         t.blockSignals(False)
         booked = [r for r in self.rows if r["status"] == "booked"]
@@ -265,6 +272,33 @@ class RentalsPage(QWidget):
             if open_rental(self.conn, self.get_session(), self.rows[i]["id"], self):
                 self.refresh()
                 self.changed.emit()
+
+
+def open_rentals_dialog(conn, get_session, parent=None, day=None):
+    """團室租借清單（從日曆上方「租借清單」或首頁開啟）。"""
+    dlg = QDialog(parent)
+    dlg.setWindowTitle("團室租借清單")
+    lay = QVBoxLayout(dlg)
+    page = RentalsPage(conn, get_session)
+    if day:
+        page.anchor = day
+        page.refresh()
+    lay.addWidget(page)
+    close = QPushButton("關閉")
+    close.clicked.connect(dlg.accept)
+    close.setAutoDefault(False)
+    row = QHBoxLayout()
+    row.addStretch()
+    row.addWidget(close)
+    lay.addLayout(row)
+    dlg.resize(1100, 680)
+    dlg.exec()
+    return page
+
+
+def _color_text():
+    from PySide6.QtGui import QColor
+    return QColor("#1f2933")
 
 
 def _color(attended):

@@ -7,7 +7,8 @@ import sqlite3
 from calendar import monthrange
 from datetime import date, timedelta
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -26,8 +27,74 @@ def lesson_state(r):
     return r["status"]
 
 
+TODAY_BG = "#2f6fb0"
+
+
+class TodayHeader(QHeaderView):
+    """表頭：把「今天」那一格塗成藍底白字，一眼就找得到。"""
+
+    def __init__(self, orientation, parent=None):
+        super().__init__(orientation, parent)
+        self.highlight = -1
+
+    def paintSection(self, painter, rect, logical_index):
+        super().paintSection(painter, rect, logical_index)
+        if logical_index != self.highlight:
+            return
+        painter.save()
+        painter.fillRect(rect.adjusted(0, 0, -1, -1), QColor(TODAY_BG))
+        painter.setPen(QColor("white"))
+        f = QFont(painter.font())
+        f.setBold(True)
+        painter.setFont(f)
+        item = self.model().headerData(logical_index, self.orientation())
+        painter.drawText(rect, Qt.AlignCenter, str(item or ""))
+        painter.restore()
+
+
+class StackCell(QWidget):
+    """同一格有多堂課時讓方塊重疊（預設重疊 80%），滑鼠移上去的方塊會浮到最上面。"""
+
+    def __init__(self, chips, overlap_pct):
+        super().__init__()
+        self.chips = chips
+        self.overlap = overlap_pct / 100
+        for c in chips:
+            c.setParent(self)
+            c.installEventFilter(self)
+        self.chip_h = max(c.sizeHint().height() for c in chips)
+        self.step = max(8, round(self.chip_h * (1 - self.overlap)))
+
+    def needed_height(self):
+        return self.chip_h + self.step * (len(self.chips) - 1) + 4
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        w = self.width() - 4
+        for i, c in enumerate(self.chips):
+            c.setGeometry(QRect(2, 2 + i * self.step, w, self.chip_h))
+        self.restack()
+
+    def restack(self):
+        for c in self.chips:
+            c.raise_()
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Enter:
+            obj.raise_()
+        elif ev.type() == QEvent.Leave:
+            self.restack()
+        return False
+
+
+def color_icon(color):
+    pm = QPixmap(12, 12)
+    pm.fill(QColor(color))
+    return QIcon(pm)
+
+
 class LessonChip(QPushButton):
-    def __init__(self, r, compact=False, detail="full", font_px=12):
+    def __init__(self, r, compact=False, detail="full", font_px=12, border=None):
         st = lesson_state(r)
         marks = ("學✔" if r["student_in"] else "學☐") + ("師✔" if r["teacher_in"] else "師☐")
         course = f"{r['instrument']}{'一二三'[r['level'] - 1]}"
@@ -39,9 +106,10 @@ class LessonChip(QPushButton):
             text = f"{r['student']}｜{course}　{marks}\n{r['teacher']}・{r['room']}"
         super().__init__(text)
         bg, fg = LESSON_COLORS[st]
-        self.setStyleSheet(f"QPushButton{{background:{bg};color:{fg};text-align:left;padding:3px 6px;"
-                           f"border:1px solid {fg}55;border-radius:4px;font-size:{font_px}px;}}"
-                           f"QPushButton:hover{{border:2px solid {fg};}}")
+        edge = f"3px solid {border}" if border else f"1px solid {fg}55"
+        self.setStyleSheet(f"QPushButton{{background:{bg};color:{fg};text-align:left;padding:2px 5px;"
+                           f"border:{edge};border-radius:4px;font-size:{font_px}px;}}"
+                           f"QPushButton:hover{{border:3px solid {border or fg};background:{bg};}}")
         self.setToolTip(f"{r['lesson_date']} {r['start_time']}–{lessons.slot_end(r['start_time'])}\n"
                         f"{r['student']}／{r['teacher']}／{r['room']}\n"
                         f"簽到：{marks}　狀態：{lessons.STATUS_LABELS[r['status']]}")
@@ -126,6 +194,14 @@ class CalendarPage(QWidget):
         add.setProperty("kind", "primary")
         add.clicked.connect(lambda: self.new_lesson())
         bar.addWidget(add)
+        rent = QPushButton("＋ 團室租借")
+        rent.setStyleSheet("QPushButton{background:#6b3fa0;color:white;border-color:#6b3fa0;}")
+        rent.clicked.connect(lambda: self.new_rental(self.anchor if self.mode == "day" else None))
+        bar.addWidget(rent)
+        rlist = QPushButton("租借清單")
+        rlist.setToolTip("查看、修改、取消租借，勾選是否有來練")
+        rlist.clicked.connect(self.open_rental_list)
+        bar.addWidget(rlist)
         lay.addLayout(bar)
 
         filt = QHBoxLayout()
@@ -145,6 +221,7 @@ class CalendarPage(QWidget):
             w.currentIndexChanged.connect(self.refresh)
 
         self.table = QTableWidget()
+        self.table.setHorizontalHeader(TodayHeader(Qt.Horizontal, self.table))
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.cellDoubleClicked.connect(self.cell_double_clicked)
@@ -175,6 +252,9 @@ class CalendarPage(QWidget):
             combo.setCurrentIndex(max(0, combo.findData(cur)))
             combo.blockSignals(False)
         fill(self.f_teacher, [(t["name"], t["id"]) for t in people.list_teachers(self.conn)])
+        self.tcolors = people.teacher_colors(self.conn)
+        for i in range(1, self.f_teacher.count()):          # 老師下拉選單前面顯示該老師的顏色
+            self.f_teacher.setItemIcon(i, color_icon(self.tcolors.get(self.f_teacher.itemData(i), "#888")))
         fill(self.f_room, [(r["name"], r["id"]) for r in people.list_rooms(self.conn)])
         fill(self.f_instr, [(r["name"], r["id"]) for r in self.conn.execute("SELECT * FROM instruments ORDER BY id")])
         self.legend.setText("　".join(f"<span style='background:{LESSON_COLORS[k][0]};color:{LESSON_COLORS[k][1]};"
@@ -338,7 +418,8 @@ class CalendarPage(QWidget):
 
     # ----- 共用：時段 × 欄 的格子 -----
     def chip(self, r, compact=False):
-        c = LessonChip(r, compact, self.prefs["chip_detail"], max(10, self.prefs["font_size"] - 2))
+        border = self.tcolors.get(r["teacher_id"]) if self.prefs["teacher_border"] else None
+        c = LessonChip(r, compact, self.prefs["chip_detail"], max(10, self.prefs["font_size"] - 2), border)
         c.clicked.connect(lambda _=False, lid=r["id"]: self.open_lesson(lid))
         return c
 
@@ -352,23 +433,25 @@ class CalendarPage(QWidget):
         t = self.table
         per_chip = 46 if self.prefs["chip_detail"] == "full" else 30
         for ri in range(len(sl)):
-            most = 1
+            need = per_chip + 6
             for ci in range(ncols):
                 rs = cells.get((ri, ci), [])
                 if not rs:
                     continue
-                most = max(most, len(rs))
-                w = QWidget()
-                v = QVBoxLayout(w)
-                v.setContentsMargins(2, 2, 2, 2)
-                v.setSpacing(2)
-                for r in rs:
-                    if isinstance(r, tuple):
-                        v.addWidget(self.rental_chip(r[1], r[2]))
-                    else:
-                        v.addWidget(self.chip(r))
+                chips = [self.rental_chip(r[1], r[2]) if isinstance(r, tuple) else self.chip(r) for r in rs]
+                if len(chips) > 1 and self.prefs["chip_overlap"] > 0:
+                    w = StackCell(chips, self.prefs["chip_overlap"])        # 重疊排列，節省上下空間
+                    need = max(need, w.needed_height())
+                else:
+                    w = QWidget()
+                    v = QVBoxLayout(w)
+                    v.setContentsMargins(2, 2, 2, 2)
+                    v.setSpacing(2)
+                    for c in chips:
+                        v.addWidget(c)
+                    need = max(need, per_chip * len(chips) + 6)
                 t.setCellWidget(ri, ci, w)
-            t.setRowHeight(ri, max(self.prefs["week_row_height"], per_chip * most + 6))
+            t.setRowHeight(ri, max(self.prefs["week_row_height"], need))
 
     # ----- 日檢視 -----
     def draw_day(self):
@@ -399,6 +482,8 @@ class CalendarPage(QWidget):
         index = {cid: i for i, (cid, _) in enumerate(cols)}
         t = self.table
         t.clear()
+        t.horizontalHeader().highlight = -1
+        self.title.setStyleSheet(f"color:{TODAY_BG};" if d == date.today() else "")
         t.setRowCount(len(sl))
         t.setColumnCount(max(1, len(cols)))
         t.setHorizontalHeaderLabels([name for _, name in cols] or ["（沒有教室）" if by == "room" else "（沒有老師）"])
@@ -421,12 +506,14 @@ class CalendarPage(QWidget):
         days = self.week_days()
         sl = lessons.slots(self.conn)
         self.title.setText(f"{days[0].isoformat()} ～ {days[-1].isoformat()}")
+        self.title.setStyleSheet("")
         t = self.table
         t.clear()
         t.setRowCount(len(sl))
         t.setColumnCount(len(days))
         t.setHorizontalHeaderLabels([f"{d.month}/{d.day}（{WEEKDAYS[d.weekday()]}）" + ("　今天" if d == date.today() else "")
                                      for d in days])
+        t.horizontalHeader().highlight = days.index(date.today()) if date.today() in days else -1
         t.setVerticalHeaderLabels([f"{s}\n{lessons.slot_end(s)}" for s in sl])
         cells = {}
         for r in self.query(days[0], days[-1]):
@@ -444,6 +531,7 @@ class CalendarPage(QWidget):
         first = date(y, m, 1)
         last = date(y, m, monthrange(y, m)[1])
         self.title.setText(f"{y} 年 {m} 月")
+        self.title.setStyleSheet("")
         start = first - timedelta(days=first.weekday())
         weeks = ((last - start).days // 7) + 1
         by_day = {}
@@ -458,6 +546,7 @@ class CalendarPage(QWidget):
         t.setColumnCount(7)
         t.setHorizontalHeaderLabels([f"週{w}" for w in WEEKDAYS])
         t.setVerticalHeaderLabels([""] * weeks)
+        t.horizontalHeader().highlight = -1
         limit = self.prefs["month_max_chips"]
         self.month_cells = {}
         for i in range(weeks * 7):
@@ -470,8 +559,9 @@ class CalendarPage(QWidget):
             head = QLabel(f"<b>{d.day}</b>" + (f"　<span style='color:#667'>{len(rs)} 堂</span>" if rs else ""))
             if d.month != m:
                 head.setStyleSheet("color:#bbb;")
-            if d == date.today():
-                head.setText(f"<b style='color:#2f6fb0'>{d.day}　今天</b>" + (f"　{len(rs)} 堂" if rs else ""))
+            if d == date.today():      # 今天：日期列整條塗色
+                head.setText(f"<b>{d.day}　今天</b>" + (f"　{len(rs)} 堂" if rs else ""))
+                head.setStyleSheet(f"background:{TODAY_BG};color:white;padding:2px 4px;border-radius:3px;")
             v.addWidget(head)
             for r in rs[:limit]:
                 v.addWidget(self.chip(r, compact=True))
@@ -528,6 +618,12 @@ class CalendarPage(QWidget):
         if d.exec() and d.changed:
             self.refresh()
             self.changed.emit()
+
+    def open_rental_list(self):
+        from ui.rentals_page import open_rentals_dialog
+        open_rentals_dialog(self.conn, self.get_session, self, self.anchor)
+        self.refresh()
+        self.changed.emit()
 
     def open_rental(self, rental_id):
         from ui.rentals_page import open_rental

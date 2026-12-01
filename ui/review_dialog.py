@@ -63,6 +63,7 @@ class ReviewDialog(QDialog):
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setBackground(QColor(CAT_COLORS[c]))
+                it.setForeground(QColor("#1f2933"))       # 淺色底配深色字（午夜模式也看得清楚）
                 self.table.setItem(i, j, it)
         left = len(review.unresolved(self.conn, self.day))
         self.summary.setText(f"共 {len(self.items)} 堂，尚未處理 {left} 堂" if self.items else "這天沒有課。")

@@ -33,7 +33,12 @@ def _checks(conn, lesson_id):
     return out
 
 
-def monthly_report(conn, year, month, teacher_id=None, student_id=None, generated_by=None, now=None):
+def monthly_report(conn, year, month, teacher_id=None, student_id=None, generated_by=None, now=None,
+                   student_scope="lessons"):
+    """student_scope：lessons = 學生堂數只列本月有排課的學生；all = 列出全部在學學生（含本月沒排課）。
+
+    標記「休」的學生不列入學生堂數。
+    """
     now = now or clock.now()
     start, end = _month_range(year, month)
     rows = lessons_between(conn, start, end, teacher_id=teacher_id, student_id=student_id, include_cancelled=True)
@@ -64,7 +69,13 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
     as_of = min(end, now.date())
     student_stats = []
     remaining_of = {}
-    for sid in sorted(student_ids):
+    if student_scope == "all" and not teacher_id and not student_id:
+        student_ids |= {r[0] for r in conn.execute("SELECT id FROM students WHERE archived_at IS NULL")}
+    on_leave = {r[0] for r in conn.execute("SELECT id FROM students WHERE on_leave_at IS NOT NULL")}
+    for sid in sorted(student_ids, key=lambda i: conn.execute("SELECT name FROM students WHERE id = ?",
+                                                                (i,)).fetchone()[0]):
+        if sid in on_leave:
+            continue
         name = conn.execute("SELECT name FROM students WHERE id = ?", (sid,)).fetchone()[0]
         month_rows = [d for d, r in zip(details, rows) if r["student_id"] == sid]
         s = payments.student_summary(conn, sid, as_of)
@@ -79,7 +90,9 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
         })
 
     for d, r in zip(details, rows):
-        d["remaining"] = remaining_of.get(r["student_id"], 0)    # 該學生剩餘堂數（截至 as_of）
+        if r["student_id"] not in remaining_of:
+            remaining_of[r["student_id"]] = payments.student_summary(conn, r["student_id"], as_of)["remaining"]
+        d["remaining"] = remaining_of[r["student_id"]]    # 該學生剩餘堂數（截至 as_of）
 
     from ..services.rentals import ATTENDED_LABELS, rentals_between
     rental_rows = [] if (teacher_id or student_id) else rentals_between(conn, start, end, include_cancelled=True)
@@ -134,6 +147,8 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
         "extensions": [dict(r) for r in extensions],
         "review_issues": review_issues,
         "as_of": as_of.isoformat(),
+        "student_scope": student_scope,
+        "on_leave_count": len(on_leave),
         "rentals": rentals, "rental_totals": rental_totals,
         "generated_at": clock.ts(now), "generated_by": generated_by,
         "audit_chain_ok": audit.verify_chain(conn) is None,

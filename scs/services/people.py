@@ -1,4 +1,5 @@
 """學生、老師、教室、報名（建檔）。"""
+import re
 from datetime import date
 
 from .. import audit, clock
@@ -7,7 +8,19 @@ from ..errors import ValidationError
 from ._base import begin, need, row_or_error
 
 STUDENT_FIELDS = ("name", "birthday", "phone", "contact", "guardian", "note")
-TEACHER_FIELDS = ("name", "phone", "contact", "hourly_rate", "note")
+TEACHER_FIELDS = ("name", "phone", "contact", "hourly_rate", "note", "color")
+# 老師外框顏色（沒指定時依老師編號輪流使用），彼此差異明顯
+TEACHER_PALETTE = ["#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#42d4f4", "#f032e6", "#9a6324",
+                   "#469990", "#800000", "#808000", "#000075", "#bfa300", "#dcbeff", "#aaffc3", "#ff7f50"]
+
+
+def teacher_color(teacher_id, color=None):
+    return color or TEACHER_PALETTE[(teacher_id - 1) % len(TEACHER_PALETTE)]
+
+
+def teacher_colors(conn):
+    """{老師 id: 顏色}"""
+    return {r["id"]: teacher_color(r["id"], r["color"]) for r in conn.execute("SELECT id, color FROM teachers")}
 
 
 def age(birthday, today=None):
@@ -82,16 +95,64 @@ def archive_student(conn, session, student_id, reason, now=None):
                   before=dict(st), summary=f"刪除學生：{st['name']}（原因：{reason}）", now=now)
 
 
-def search_students(conn, keyword="", include_archived=False, limit=200):
+def search_students(conn, keyword="", include_archived=False, limit=200, on_leave=None):
+    """on_leave：None 全部、True 只列「休」、False 不含「休」。"""
     sql = "SELECT * FROM students WHERE 1=1"
     params = []
     if not include_archived:
         sql += " AND archived_at IS NULL"
+    if on_leave is True:
+        sql += " AND on_leave_at IS NOT NULL"
+    elif on_leave is False:
+        sql += " AND on_leave_at IS NULL"
     if keyword:
         sql += " AND (name LIKE ? OR phone LIKE ?)"
         params += [f"%{keyword}%", f"%{keyword}"]
     sql += " ORDER BY name LIMIT ?"
     return conn.execute(sql, params + [limit]).fetchall()
+
+
+def set_on_leave(conn, session, student_id, reason, cancel_future=False, now=None):
+    """標記「休」：長期不來上課但保留資料。之後不能排課，報表的學生堂數不再列出。
+
+    還有未上的課時：cancel_future=True 會一併取消（原因「休」），否則拒絕。
+    """
+    now = begin(conn, session, "student_update", now)
+    reason = need(reason, "請填寫休的原因（例如：出國半年、準備考試）")
+    st = row_or_error(conn, "SELECT * FROM students WHERE id = ? AND archived_at IS NULL", (student_id,), "找不到學生")
+    if st["on_leave_at"]:
+        raise ValidationError(f"{st['name']} 已經是「休」")
+    future = conn.execute(
+        "SELECT l.id FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "
+        "WHERE e.student_id = ? AND l.status = 'scheduled' AND l.lesson_date >= ?",
+        (student_id, now.date().isoformat())).fetchall()
+    if future and not cancel_future:
+        raise ValidationError(f"{st['name']} 還有 {len(future)} 堂未上的課，請選擇一併取消")
+    with transaction(conn):
+        for f in future:
+            conn.execute("UPDATE lessons SET status = 'cancelled', status_note = ? WHERE id = ?",
+                         (f"學生休：{reason}", f["id"]))
+        conn.execute("UPDATE students SET on_leave_at = ?, on_leave_by = ?, on_leave_reason = ? WHERE id = ?",
+                     (clock.ts(now), session.user_id, reason, student_id))
+        audit.log(conn, session.user_id, "student.on_leave", "student", student_id,
+                  after={"reason": reason, "cancelled_lessons": [f["id"] for f in future]},
+                  summary=f"學生「休」：{st['name']}（{reason}）" + (f"，取消 {len(future)} 堂未上的課" if future else ""),
+                  now=now)
+    return len(future)
+
+
+def resume_student(conn, session, student_id, now=None):
+    """取消「休」，恢復上課。"""
+    now = begin(conn, session, "student_update", now)
+    st = row_or_error(conn, "SELECT * FROM students WHERE id = ? AND archived_at IS NULL", (student_id,), "找不到學生")
+    if not st["on_leave_at"]:
+        raise ValidationError(f"{st['name']} 不是「休」")
+    with transaction(conn):
+        conn.execute("UPDATE students SET on_leave_at = NULL, on_leave_by = NULL, on_leave_reason = NULL "
+                     "WHERE id = ?", (student_id,))
+        audit.log(conn, session.user_id, "student.resume", "student", student_id,
+                  before={"on_leave_at": st["on_leave_at"], "reason": st["on_leave_reason"]},
+                  summary=f"學生復課：{st['name']}", now=now)
 
 
 # ---------- 老師 ----------
@@ -212,7 +273,7 @@ def create_enrollment(conn, session, student_id, course_type_id, teacher_id, now
     return cur.lastrowid
 
 
-def list_enrollments(conn, student_id=None, keyword=""):
+def list_enrollments(conn, student_id=None, keyword="", exclude_on_leave=False):
     sql = ("SELECT e.*, s.name AS student, s.phone, t.name AS teacher, i.name AS instrument, c.level "
            "FROM enrollments e JOIN students s ON s.id = e.student_id JOIN teachers t ON t.id = e.teacher_id "
            "JOIN course_types c ON c.id = e.course_type_id JOIN instruments i ON i.id = c.instrument_id "
@@ -224,6 +285,8 @@ def list_enrollments(conn, student_id=None, keyword=""):
     if keyword:
         sql += " AND (s.name LIKE ? OR s.phone LIKE ?)"
         params += [f"%{keyword}%", f"%{keyword}"]
+    if exclude_on_leave:
+        sql += " AND s.on_leave_at IS NULL"
     return conn.execute(sql + " ORDER BY s.name, i.id, c.level", params).fetchall()
 
 
@@ -249,6 +312,8 @@ def update_teacher(conn, session, teacher_id, now=None, **changes):
         raise ValidationError(f"不可修改的欄位：{', '.join(bad)}")
     if "name" in changes:
         changes["name"] = need(changes["name"], "老師姓名不可空白")
+    if changes.get("color") is not None and not re.fullmatch(r"#[0-9a-fA-F]{6}", changes["color"]):
+        raise ValidationError("顏色格式應為 #RRGGBB")
     before = row_or_error(conn, "SELECT * FROM teachers WHERE id = ? AND archived_at IS NULL",
                           (teacher_id,), "找不到老師")
     with transaction(conn):

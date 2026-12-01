@@ -52,6 +52,8 @@ class LeaveDialog(QDialog):
         row.addWidget(c)
         row.addWidget(ok)
         lay.addLayout(row)
+        from ui.util import enter_confirms
+        enter_confirms(ok, c)
 
 
 class LessonDialog(QDialog):
@@ -131,6 +133,10 @@ class LessonDialog(QDialog):
         close.clicked.connect(self.accept)
         row.addWidget(close)
         self.lay.addLayout(row)
+        # Enter 只會「關閉」，不會誤按到簽到、缺席等按鈕
+        for b in self.findChildren(QPushButton):
+            b.setAutoDefault(False)
+        close.setDefault(True)
 
     # ----- 動作 -----
     def after(self, notify=False):

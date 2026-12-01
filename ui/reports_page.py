@@ -3,8 +3,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QDateEdit, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-                               QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QFileDialog, QFormLayout, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QPushButton, QRadioButton, QSpinBox, QVBoxLayout, QWidget)
 
 from scs import audit, clock
 from scs.db import transaction
@@ -43,6 +43,39 @@ class ReportsPage(QWidget):
         self.m_teacher, self.m_student = QComboBox(), QComboBox()
         f.addRow("老師", self.m_teacher)
         f.addRow("學生", self.m_student)
+        # 要印哪些區塊
+        grid = QGridLayout()
+        self.sec_boxes = {}
+        for i, (key, title) in enumerate(render.SECTIONS):
+            cb = QCheckBox(title)
+            cb.setChecked(True)
+            self.sec_boxes[key] = cb
+            grid.addWidget(cb, i // 4, i % 4)
+        quick = QHBoxLayout()
+        for text, keys in (("全選", None), ("只印學生堂數", {"students"}), ("只印老師堂數", {"teachers"})):
+            qb = QPushButton(text)
+            qb.clicked.connect(lambda _=False, keys=keys: self.pick_sections(keys))
+            quick.addWidget(qb)
+        quick.addStretch()
+        secw = QWidget()
+        sv = QVBoxLayout(secw)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.addLayout(grid)
+        sv.addLayout(quick)
+        f.addRow("列印項目", secw)
+        # 學生堂數要列哪些學生
+        self.scope_lessons = QRadioButton("只列本月有排課的學生（較省紙）")
+        self.scope_all = QRadioButton("列出全部在學學生（含本月沒排課的）")
+        self.scope_lessons.setChecked(True)
+        scw = QWidget()
+        scl = QVBoxLayout(scw)
+        scl.setContentsMargins(0, 0, 0, 0)
+        scl.addWidget(self.scope_lessons)
+        scl.addWidget(self.scope_all)
+        note = QLabel("標記「休」的學生一律不列入學生堂數。")
+        note.setObjectName("muted")
+        scl.addWidget(note)
+        f.addRow("學生堂數", scw)
         b = QPushButton("匯出月報 PDF")
         b.setProperty("kind", "primary")
         b.clicked.connect(self.export_month)
@@ -130,10 +163,20 @@ class ReportsPage(QWidget):
         if not alerts.run(self, require, s, "report_export")[0]:
             return
         y, m = self.year.value(), self.month.value()
+        sections = {k for k, cb in self.sec_boxes.items() if cb.isChecked()}
+        if not sections:
+            alerts.error(self, "請至少勾選一個要列印的項目")
+            return
         rep = data.monthly_report(self.conn, y, m, teacher_id=self.m_teacher.currentData(),
-                                  student_id=self.m_student.currentData(), generated_by=s.display_name)
+                                  student_id=self.m_student.currentData(), generated_by=s.display_name,
+                                  student_scope="all" if self.scope_all.isChecked() else "lessons")
         filt = "".join(f"（{c.currentText()}）" for c in (self.m_teacher, self.m_student) if c.currentData())
-        self._save(f"月報_{y}-{m:02d}{filt}.pdf", render.monthly_html(rep, filt), True, f"月報 {y}-{m:02d}{filt}")
+        self._save(f"月報_{y}-{m:02d}{filt}.pdf", render.monthly_html(rep, filt, sections), True,
+                   f"月報 {y}-{m:02d}{filt}（{'、'.join(t for k, t in render.SECTIONS if k in sections)}）")
+
+    def pick_sections(self, keys):
+        for k, cb in self.sec_boxes.items():
+            cb.setChecked(keys is None or k in keys)
 
     def export_week(self):
         if self.w_teacher.currentData() is None:

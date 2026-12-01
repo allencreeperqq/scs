@@ -28,7 +28,7 @@ class _LevelDialog(QDialog):
         if detail:
             d = QLabel(detail)
             d.setWordWrap(True)
-            d.setStyleSheet("background:#fff;border:1px solid #ddd;padding:8px;")
+            d.setObjectName("detail")          # 顏色由主題決定（淺色／午夜模式）
             lay.addWidget(d)
         self.body = lay
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

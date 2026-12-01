@@ -75,6 +75,8 @@ class ScheduleDialog(QDialog):
         row.addWidget(cancel)
         row.addWidget(ok)
         lay.addLayout(row)
+        from ui.util import enter_confirms
+        enter_confirms(ok, cancel)
 
         for sig in (self.date.dateChanged, self.slot.currentIndexChanged, self.enrollment.currentIndexChanged):
             sig.connect(self.refresh)
@@ -87,7 +89,7 @@ class ScheduleDialog(QDialog):
     def load_enrollments(self):
         self.enrollment.blockSignals(True)
         self.enrollment.clear()
-        for e in people.list_enrollments(self.conn, keyword=self.search.text().strip()):
+        for e in people.list_enrollments(self.conn, keyword=self.search.text().strip(), exclude_on_leave=True):
             self.enrollment.addItem(people.enrollment_label(e), e["id"])
         self.enrollment.blockSignals(False)
         self.refresh()

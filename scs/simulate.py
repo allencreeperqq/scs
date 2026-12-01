@@ -43,6 +43,7 @@ ACTIVE_SCENARIOS = [
     "隔週上課，到期前還有未排的堂數",
     "繳費過期，剩餘堂數作廢後才續繳",
     "退班（取消後續課程並刪除學生）",
+    "休（長期不來上課，資料保留）",
 ]
 FORMER_SCENARIOS = [
     ("舊生：只建檔詢問，沒有報名", 250),
@@ -428,6 +429,11 @@ class Simulator:
                             st["teacher"] = new_t
                             done.add("main")
                             break
+                elif sc.startswith("休") and (d - self.start).days >= 35:
+                    people.set_on_leave(self.conn, staff, st["sid"], self.rnd.choice(
+                        ["出國遊學半年", "準備會考，暫停到考完", "手受傷休養"]), cancel_future=True, now=when)
+                    st["quit"] = True
+                    done.add("main")
                 elif sc.startswith("退班") and (d - self.start).days >= 30:
                     for fut in self.conn.execute(
                             "SELECT l.id FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "

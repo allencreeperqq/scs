@@ -18,3 +18,6 @@ licenses/
 # 開發端私鑰本來就在 ~/.scs/，這裡再保險一次
 *.key
 registry.json
+
+# 開發端授權工具執行檔（只在開發端電腦）
+license_app/

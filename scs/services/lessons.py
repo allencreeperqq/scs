@@ -53,10 +53,13 @@ def find_conflicts(conn, enrollment_id, lesson_date, start_time, room_id, teache
                    ignore_lesson_id=None):
     """回傳衝突原因清單（空清單表示可以排）。"""
     reasons = []
-    en = conn.execute("SELECT e.*, s.name AS student, s.archived_at AS s_arch FROM enrollments e "
-                      "JOIN students s ON s.id = e.student_id WHERE e.id = ?", (enrollment_id,)).fetchone()
+    en = conn.execute("SELECT e.*, s.name AS student, s.archived_at AS s_arch, s.on_leave_at AS s_leave "
+                      "FROM enrollments e JOIN students s ON s.id = e.student_id WHERE e.id = ?",
+                      (enrollment_id,)).fetchone()
     if en is None or not en["is_active"] or en["s_arch"]:
         return ["學生或報名資料已失效"]
+    if en["s_leave"]:
+        return [f"{en['student']} 目前是「休」，請先到學生頁按「復課」再排課"]
     teacher_id = teacher_id or en["teacher_id"]
     d = clock.parse_date(lesson_date).isoformat()
     ignore = ignore_lesson_id or -1
