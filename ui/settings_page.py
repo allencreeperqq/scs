@@ -98,7 +98,7 @@ class SettingsPage(QWidget):
         self.add(f, "chip_detail", "課堂方塊內容",
                  combo([("詳細（學生、課程、簽到、老師、教室）", "full"), ("簡潔（只有學生與課程）", "compact")],
                        p["chip_detail"]))
-        self.add(f, "chip_overlap", "同時段多堂課的方塊重疊",
+        self.add(f, "chip_overlap", "同時段多堂課：欄太窄時最多左右重疊",
                  spin(*P.RANGES["chip_overlap"], p["chip_overlap"], " %"))
         tb = QCheckBox("課堂方塊外框用老師的顏色（老師頁可設定每位老師的顏色）")
         tb.setChecked(bool(p["teacher_border"]))

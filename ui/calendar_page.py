@@ -53,26 +53,42 @@ class TodayHeader(QHeaderView):
 
 
 class StackCell(QWidget):
-    """同一格有多堂課時讓方塊重疊（預設重疊 80%），滑鼠移上去的方塊會浮到最上面。"""
+    """同一格有多堂課時「左右」排列，像 Google 日曆：
 
-    def __init__(self, chips, overlap_pct):
+    ・欄夠寬（每堂都能有 min_w 寬）→ 並排、完全分開
+    ・欄變窄 → 方塊開始左右重疊，越窄重疊越多，最多重疊 overlap_pct%
+    ・滑鼠移到哪個方塊，那個方塊就浮到最上面，可以完整看到並點擊
+    """
+
+    def __init__(self, chips, overlap_pct, min_w=120):
         super().__init__()
         self.chips = chips
         self.overlap = overlap_pct / 100
+        self.min_w = min_w
         for c in chips:
             c.setParent(self)
             c.installEventFilter(self)
         self.chip_h = max(c.sizeHint().height() for c in chips)
-        self.step = max(8, round(self.chip_h * (1 - self.overlap)))
 
     def needed_height(self):
-        return self.chip_h + self.step * (len(self.chips) - 1) + 4
+        return self.chip_h + 4
+
+    def layout_for(self, width):
+        """回傳 (方塊寬度, 每個方塊往右移多少)。"""
+        n = len(self.chips)
+        ideal = width / n
+        if ideal >= self.min_w:                     # 夠寬：並排不重疊
+            return ideal, ideal
+        cap = width / (1 + (n - 1) * (1 - self.overlap))    # 重疊不超過設定比例時的最小寬度
+        cw = min(self.min_w, cap)
+        return cw, (width - cw) / (n - 1)
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         w = self.width() - 4
+        cw, step = self.layout_for(w)
         for i, c in enumerate(self.chips):
-            c.setGeometry(QRect(2, 2 + i * self.step, w, self.chip_h))
+            c.setGeometry(QRect(round(2 + i * step), 2, round(cw) - (1 if step >= cw else 0), self.chip_h))
         self.restack()
 
     def restack(self):
@@ -439,8 +455,9 @@ class CalendarPage(QWidget):
                 if not rs:
                     continue
                 chips = [self.rental_chip(r[1], r[2]) if isinstance(r, tuple) else self.chip(r) for r in rs]
-                if len(chips) > 1 and self.prefs["chip_overlap"] > 0:
-                    w = StackCell(chips, self.prefs["chip_overlap"])        # 重疊排列，節省上下空間
+                if len(chips) > 1:
+                    # 左右排列：欄寬夠就並排，欄窄就左右重疊（像 Google 日曆），不再往下堆、不佔上下空間
+                    w = StackCell(chips, self.prefs["chip_overlap"], max(90, self.prefs["font_size"] * 8))
                     need = max(need, w.needed_height())
                 else:
                     w = QWidget()

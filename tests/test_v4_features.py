@@ -127,7 +127,14 @@ class TestV4Screens(Base):
         cell = page.table.cellWidget(lessons.slots(self.conn).index("14:30"), 3)
         self.assertIsInstance(cell, StackCell)
         self.assertEqual(len(cell.chips), 2)
-        self.assertLess(cell.needed_height(), cell.chip_h * 1.5)    # 80% 重疊：兩堂只多 20% 高度
+        self.assertEqual(cell.needed_height(), cell.chip_h + 4)      # 左右排列：不增加高度
+        cw, step = cell.layout_for(150)                              # 欄很窄：左右重疊，但不超過 80%
+        self.assertLess(step, cw)
+        self.assertGreaterEqual(step / cw, 0.2 - 1e-9)
+        cw2, step2 = cell.layout_for(200)                            # 拉寬一點：重疊變少
+        self.assertGreater(step2 / cw2, step / cw)
+        cw3, step3 = cell.layout_for(600)                            # 夠寬：完全並排分開
+        self.assertEqual(step3, cw3)
         borders = {c.styleSheet().split("border:")[1].split(";")[0] for c in cell.chips}
         self.assertEqual(len(borders), 2)                             # 不同老師不同外框顏色
         page.set_mode("week", date.today())
@@ -135,7 +142,9 @@ class TestV4Screens(Base):
         prefs.save_prefs(self.conn, self.admin, {"chip_overlap": 0}, now=T0)
         page2 = CalendarPage(self.conn, lambda: self.staff)
         page2.set_mode("week", date(2026, 12, 3))
-        self.assertNotIsInstance(page2.table.cellWidget(lessons.slots(self.conn).index("14:30"), 3), StackCell)
+        cell2 = page2.table.cellWidget(lessons.slots(self.conn).index("14:30"), 3)
+        cw, step = cell2.layout_for(150)                             # 0% = 永遠不重疊，只壓窄
+        self.assertEqual(step, cw)
 
     def test_dark_mode_applies(self):
         from PySide6.QtGui import QPalette

@@ -21,7 +21,7 @@ DEFAULTS = {
     "month_row_height": 150,      # 月檢視每週列高
     "month_max_chips": 4,         # 月檢視每天最多顯示幾堂
     "day_columns": "room",        # 日檢視欄位：room 依教室 / teacher 依老師
-    "chip_overlap": 80,           # 同一時段多堂課時，方塊重疊百分比（0 = 不重疊、整齊往下排）
+    "chip_overlap": 80,           # 同一時段多堂課左右排列；欄太窄時最多重疊幾 %（0 = 不重疊，只壓窄）
     "teacher_border": 1,          # 課堂方塊外框用老師顏色
     "idle_logout_minutes": 0,     # 閒置自動登出（0 = 不自動登出）
     "review_popup": 1,            # 21:00 自動跳出核對視窗
