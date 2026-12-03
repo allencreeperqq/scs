@@ -19,7 +19,7 @@ class TestReports(Base):
         review.sign_review(c, s, "2026-12-01", STAFF_PW, now=datetime(2026, 12, 1, 21, 0))
         t2 = datetime(2026, 12, 2, 15, 40)
         attendance.check_in(c, s, self.absent, "teacher", now=t2)
-        review.mark_absent(c, s, self.absent, now=t2)
+        review.mark_absent(c, s, self.absent, now=t2, reason="沒來")
         review.sign_review(c, s, "2026-12-02", STAFF_PW, now=datetime(2026, 12, 2, 21, 0))
         leave.request_leave(c, s, self.leave, "teacher", "病假", "電話", "感冒", now=datetime(2026, 12, 3, 10))
         people.create_student(c, s, "新同學", now=datetime(2026, 12, 3, 11))

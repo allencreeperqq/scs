@@ -84,6 +84,23 @@ def confirm_critical(parent, title, message, detail=None, type_text=None):
     return pw.text() if d.exec() == QDialog.Accepted else None
 
 
+def ask_reason(parent, title, message, detail=None, default="", placeholder="請輸入原因（必填）"):
+    """課程異動用：橘色警告＋必填原因。回傳原因（取消回傳 None）。按 Enter 等於確認。"""
+    d = _LevelDialog(parent, 2, title, message, detail)
+    d.body.addWidget(QLabel("<b>異動原因</b>（會寫進紀錄與月報）："))
+    box = QLineEdit(default)
+    box.setPlaceholderText(placeholder)
+    d.body.addWidget(box)
+    d.finish()
+    ok = d.buttons.button(QDialogButtonBox.Ok)
+    ok.setEnabled(bool(default.strip()))
+    box.textChanged.connect(lambda t: ok.setEnabled(bool(t.strip())))
+    ok.setDefault(True)
+    box.setFocus()
+    box.selectAll()
+    return box.text().strip() if d.exec() == QDialog.Accepted and box.text().strip() else None
+
+
 def error(parent, message, title="無法完成"):
     d = _LevelDialog(parent, "error", title, str(message))
     d.buttons.setStandardButtons(QDialogButtonBox.Ok)

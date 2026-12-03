@@ -52,9 +52,10 @@ def is_review_due(conn, now=None):
     return bool(day_overview(conn, now.date()))
 
 
-def mark_absent(conn, session, lesson_id, now=None):
-    """學生未到、也沒有事先請假 → 缺席扣堂。老師即使有到也不計薪。"""
+def mark_absent(conn, session, lesson_id, now=None, reason=None):
+    """學生未到、也沒有事先請假 → 缺席扣堂。老師即使有到也不計薪。reason：異動原因（必填）。"""
     now = begin(conn, session, "checkin", now)
+    reason = need(reason, "請填寫標記缺席的原因")
     les = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (lesson_id,), "找不到課堂")
     if les["status"] != "scheduled":
         raise ValidationError(f"課堂狀態為「{STATUS_LABELS[les['status']]}」，不能標記缺席")
@@ -63,9 +64,9 @@ def mark_absent(conn, session, lesson_id, now=None):
     if "student" in active_checks(conn, lesson_id):
         raise ValidationError("學生已簽到，不能標記缺席")
     with transaction(conn):
-        conn.execute("UPDATE lessons SET status = 'absent', status_note = '未事先請假，缺席扣堂' WHERE id = ?",
-                     (lesson_id,))
-        audit.log(conn, session.user_id, "lesson.absent", "lesson", lesson_id, now=now)
+        note = f"缺席扣堂：{reason}"
+        conn.execute("UPDATE lessons SET status = 'absent', status_note = ? WHERE id = ?", (note, lesson_id))
+        audit.log(conn, session.user_id, "lesson.absent", "lesson", lesson_id, after={"reason": reason}, now=now)
 
 
 def exempt_day(conn, session, day, reason, password, now=None):

@@ -35,7 +35,7 @@ RUNTIME_EXTRAS = [
     "csv", "zipfile", "shutil", "tempfile", "uuid", "decimal", "statistics", "zoneinfo", "difflib", "textwrap",
     "string", "itertools", "functools", "operator", "heapq", "bisect", "copy", "pprint", "logging",
     "logging.handlers", "glob", "fnmatch", "threading", "queue", "hmac", "unicodedata", "locale",
-    "configparser", "xml.etree.ElementTree", "html.parser", "email", "email.mime.text", "urllib.parse",
+    "configparser", "cryptography.hazmat.primitives.ciphers", "xml.etree.ElementTree", "html.parser", "email", "email.mime.text", "urllib.parse",
     "importlib.resources", "math", "fractions", "calendar", "sqlite3", "json", "base64", "hashlib",
 ]
 

@@ -3,6 +3,7 @@
 ・每過完一個月，下次開程式（或程式開著跨月）就會自動產生上個月的總表，例如 history/2026年11月_總表.pdf
 ・電腦關機好幾個月也會補齊中間每一個月（最多補 24 個月）
 ・已存在的檔案不覆蓋；匯出紀錄寫在 settings 的 history_last_month
+・PDF 用「報表密碼」加密；尚未設定報表密碼前不匯出（不會留下未加密的總表），設定後自動補做
 ・資料庫若是 simulation.db（模擬資料），則放在 history_simulation，避免和正式資料混在一起
 """
 from datetime import date
@@ -56,15 +57,19 @@ def months_due(conn, today):
     return out
 
 
-def export_month(conn, year, month, folder, now=None):
+def export_month(conn, year, month, folder, now=None, password=None):
     from scs.reports import data, render
+    from scs.services import report_lock
     from ui.pdf import html_to_pdf
     now = now or clock.now()
+    password = password or report_lock.current(conn)
+    if not password:
+        raise ValueError("尚未設定報表密碼")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / month_filename(year, month)
     if not path.exists():
         rep = data.monthly_report(conn, year, month, generated_by="系統自動匯出", now=now)
-        html_to_pdf(render.monthly_html(rep), str(path), landscape=True)
+        html_to_pdf(render.monthly_html(rep), str(path), landscape=True, password=password)
         with transaction(conn):
             audit.log(conn, None, "report.auto_export", after={"month": f"{year}-{month:02d}", "file": str(path)},
                       summary=f"系統自動匯出 {year} 年 {month} 月總表", now=now)
@@ -74,8 +79,9 @@ def export_month(conn, year, month, folder, now=None):
 def export_due(conn, now=None):
     """匯出所有到期的月份，回傳產生（或已存在）的檔案路徑。"""
     now = now or clock.now()
+    from scs.services import report_lock
     folder = history_dir(conn)
-    if folder is None:
+    if folder is None or not report_lock.is_set(conn):
         return []
     paths = []
     for y, m in months_due(conn, now.date()):

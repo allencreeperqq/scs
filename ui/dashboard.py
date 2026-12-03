@@ -74,6 +74,20 @@ class Dashboard(QWidget):
             g.addWidget(c, 0, 0, 1, 2)
             row0 = 1
 
+        from scs.services import report_lock
+        if not missing and not report_lock.is_set(self.conn):
+            c, v = card("🔒 尚未設定報表密碼")
+            c.setStyleSheet("QFrame#card { border: 2px solid #d9822b; }")
+            v.addWidget(QLabel("月報 PDF 會用報表密碼加密；設定之前不能匯出月報，每月自動總表也會延後。"
+                               + ("" if s.can(report_lock.PERM) else "請管理員以上登入後設定。")))
+            if s.can(report_lock.PERM):
+                b = QPushButton("前往設定")
+                b.setProperty("kind", "primary")
+                b.clicked.connect(lambda: self.goto("報表"))
+                v.addWidget(b)
+            g.addWidget(c, row0, 0, 1, 2)
+            row0 += 1
+
         # 今日課堂
         c, v = card(f"今日課堂（{today.isoformat()}）")
         items = review.day_overview(self.conn, today)

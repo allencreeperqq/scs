@@ -76,7 +76,7 @@ class TestScheduling(Base):
 
     def test_reschedule_creates_notifications_for_both(self):
         lid = lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-03", "14:30", self.room_a, now=T0)
-        lessons.reschedule_lesson(self.conn, self.staff, lid, start_time="15:30", now=T0)
+        lessons.reschedule_lesson(self.conn, self.staff, lid, start_time="15:30", now=T0, reason="老師臨時有事")
         pend = lessons.pending_notifications(self.conn)
         self.assertEqual(sorted(n["target"] for n in pend), ["student", "teacher"])
         lessons.mark_notified(self.conn, self.staff, pend[0]["id"], now=T0)
@@ -118,8 +118,8 @@ class TestAttendance(Base):
     def test_absent_deducts_student_but_teacher_not_paid(self):
         attendance.check_in(self.conn, self.staff, self.lid, "teacher", now=datetime(2026, 12, 1, 14, 20))
         with self.assertRaises(ValidationError):   # 還沒開始
-            review.mark_absent(self.conn, self.staff, self.lid, now=datetime(2026, 12, 1, 14, 15))
-        review.mark_absent(self.conn, self.staff, self.lid, now=AFTER_CLASS)
+            review.mark_absent(self.conn, self.staff, self.lid, now=datetime(2026, 12, 1, 14, 15), reason="沒來")
+        review.mark_absent(self.conn, self.staff, self.lid, now=AFTER_CLASS, reason="沒來")
         self.assertEqual(self.status(self.lid), "absent")
         b = self.bal()
         self.assertEqual((b.consumed, b.completed, b.absent), (1, 0, 1))
@@ -136,9 +136,9 @@ class TestLeave(Base):
         self.assertEqual(self.bal().consumed, 0)
         with self.assertRaises(ConflictError):    # 調課不能超過 12/31
             lessons.schedule_lesson(self.conn, self.staff, self.enr, "2027-01-02", "14:30", self.room_a,
-                                    makeup_of=self.lid, now=T0)
+                                    makeup_of=self.lid, now=T0, reason="補課")
         lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-30", "14:30", self.room_a,
-                                makeup_of=self.lid, now=T0)
+                                makeup_of=self.lid, now=T0, reason="補課")
         with self.assertRaises(ValidationError):  # 學生請假不能申請延長
             leave.request_extension(self.conn, self.staff, lr, "想延長", now=T0)
 
@@ -160,7 +160,7 @@ class TestLeave(Base):
         new = leave.decide_extension(self.conn, self.admin, xid, True, ADMIN_PW, now=T0)
         self.assertEqual(new, date(2027, 1, 7))
         lessons.schedule_lesson(self.conn, self.staff, self.enr, "2027-01-05", "14:30", self.room_a,
-                                makeup_of=self.lid, now=T0)
+                                makeup_of=self.lid, now=T0, reason="補課")
 
 
 class TestDailyReview(Base):
@@ -176,7 +176,7 @@ class TestDailyReview(Base):
         t = datetime(2026, 12, 1, 21, 5)
         with self.assertRaises(ValidationError):
             review.sign_review(self.conn, self.staff, D, STAFF_PW, now=t)
-        review.mark_absent(self.conn, self.staff, self.lid, now=t)
+        review.mark_absent(self.conn, self.staff, self.lid, now=t, reason="沒來")
         review.sign_review(self.conn, self.staff, D, STAFF_PW, now=t)
         self.assertFalse(review.is_review_due(self.conn, t))
 
@@ -190,7 +190,7 @@ class TestDailyReview(Base):
             people.create_student(self.conn, self.staff, "新生", now=next_day)
         with self.assertRaises((ReadOnlyError, PermissionDenied)):   # 職員不能隔天補核對
             review.sign_review(self.conn, self.staff, D, STAFF_PW, late_reason="忘了", now=next_day)
-        review.mark_absent(self.conn, self.admin, self.lid, now=next_day)
+        review.mark_absent(self.conn, self.admin, self.lid, now=next_day, reason="沒來")
         with self.assertRaises(ValidationError):   # 必須填原因
             review.sign_review(self.conn, self.admin, D, ADMIN_PW, now=next_day)
         review.sign_review(self.conn, self.admin, D, ADMIN_PW, late_reason="櫃台提早下班", now=next_day)

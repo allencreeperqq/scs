@@ -21,6 +21,7 @@ STAFF_PERMS = frozenset({
 MANAGER_PERMS = frozenset({
     "teacher_archive", "attendance_revoke_completed", "extension_decide",
     "settings", "display_settings", "unlock", "room_manage", "course_manage", "payment_void",
+    "report_password",
 })
 # 只有最高管理員（root）：帳號、授權、稽核紀錄
 ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore"})

@@ -247,8 +247,9 @@ class Simulator:
                 enr = people.create_enrollment(self.conn, self.users["staff1"], sid, cid, tid, now=t0)
                 if sc == "舊生：繳費後沒來上課，到期作廢":
                     paid = self.start - timedelta(days=self.rnd.randint(40, 200))
-                    payments.create_payment(self.conn, self.users["staff1"], enr, self.rnd.choice([1, 1, 2]),
-                                            amount=3200, paid_on=paid, now=t0, backdate_reason="舊資料移植")
+                    n = self.rnd.choice([1, 1, 2])
+                    payments.create_payment(self.conn, self.users["staff1"], enr, n,
+                                            amount=3200 * n, paid_on=paid, now=t0, backdate_reason="舊資料移植")
                 elif sc == "舊生：已刪除（搬家／不想學了）":
                     people.archive_student(self.conn, self.users["staff1"], sid,
                                            self.rnd.choice(["搬家", "不想學了", "改去別間", "課業太忙"]), now=t0)
@@ -391,7 +392,7 @@ class Simulator:
                         found = self.free_slot_for(st, st["enr"], clock.parse_date(les["lesson_date"]), until, when)
                         if found:
                             lessons.schedule_lesson(self.conn, staff, st["enr"], found[0], found[1], found[2],
-                                                    makeup_of=les["id"], now=when)
+                                                    makeup_of=les["id"], now=when, reason="學生請假，補上這堂課")
                     done.add("main")
                 elif sc.startswith("老師請假"):
                     lr = leave.request_leave(self.conn, staff, les["id"], "teacher", "事假", "LINE",
@@ -400,7 +401,7 @@ class Simulator:
                     found = self.free_slot_for(st, st["enr"], clock.parse_date(les["lesson_date"]), until, when)
                     if found:
                         lessons.schedule_lesson(self.conn, staff, st["enr"], found[0], found[1], found[2],
-                                                makeup_of=les["id"], now=when)
+                                                makeup_of=les["id"], now=when, reason="老師請假，補課")
                     x = leave.request_extension(self.conn, staff, lr, "老師請假，補償學生 7 天", 7, now=when)
                     if sc in ("老師請假，已補課並核准延長到期日", "老師請假，延長到期日申請被駁回"):
                         st["decide"] = (x, "已補課並核准" in sc, d + timedelta(days=1))   # 待核准的就留著
@@ -420,7 +421,8 @@ class Simulator:
                                 "SELECT id FROM lessons WHERE enrollment_id = ? AND status = 'scheduled' "
                                 "AND lesson_date > ?", (st["enr"], d.isoformat())).fetchall():
                             try:
-                                lessons.reschedule_lesson(self.conn, staff, fut["id"], teacher_id=new_t, now=when)
+                                lessons.reschedule_lesson(self.conn, staff, fut["id"], teacher_id=new_t, now=when,
+                                                          reason="原老師異動，改由其他老師接手")
                                 changed += 1
                             except SCSError:
                                 pass
@@ -502,7 +504,7 @@ class Simulator:
             forgot = st and st["scenario"].startswith("當天忘記簽到")
             reason = "當天忘記簽到，核對時補登" if late_reason else None
             if "student" not in checks and not forgot:
-                review.mark_absent(self.conn, staff, les["id"], now=when)
+                review.mark_absent(self.conn, staff, les["id"], now=when, reason="學生沒來也沒聯絡")
                 continue
             for party in ("student", "teacher"):
                 if party not in checks:

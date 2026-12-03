@@ -154,18 +154,22 @@ class ScheduleDialog(QDialog):
                     self.result_lesson_id = lessons.schedule_lesson(self.conn, self.session, self.enrollment_id(),
                                                                     d, t, room)
             elif self.mode == "makeup":
-                if not alerts.confirm_important(self, "安排調課", "確定安排調課？", desc):
+                reason = alerts.ask_reason(self, "安排調課", "確定安排調課？",
+                                           f"原本：{self.lesson['lesson_date']} {self.lesson['start_time']}（已請假）\n"
+                                           f"調到：{desc}", default=self.lesson["status_note"] or "")
+                if reason is None:
                     return
                 self.result_lesson_id = lessons.schedule_lesson(self.conn, self.session, self.enrollment_id(), d, t,
-                                                                room, makeup_of=self.lesson["id"])
+                                                                room, makeup_of=self.lesson["id"], reason=reason)
             else:
                 before = f"{self.lesson['lesson_date']} {self.lesson['start_time']}，{self.lesson['room']}，" \
                          f"{self.lesson['teacher']}"
-                if not alerts.confirm_important(self, "調整課堂", "確定要調整這堂課？",
-                                                f"原本：{before}\n改為：{desc}，{self.teacher.currentText()}"):
+                reason = alerts.ask_reason(self, "調整課堂", "確定要調整這堂課？",
+                                           f"原本：{before}\n改為：{desc}，{self.teacher.currentText()}")
+                if reason is None:
                     return
                 lessons.reschedule_lesson(self.conn, self.session, self.lesson["id"], d, t, room,
-                                          self.teacher.currentData())
+                                          self.teacher.currentData(), reason=reason)
                 self.result_lesson_id = self.lesson["id"]
         except SCSError as e:
             alerts.error(self, e)

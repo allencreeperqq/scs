@@ -1,10 +1,17 @@
-"""以 Qt 排版引擎把 HTML 輸出成 PDF（中文字型會嵌入檔案）。"""
-from PySide6.QtCore import QMarginsF, QSizeF
+"""以 Qt 排版引擎把 HTML 輸出成 PDF（中文字型會嵌入檔案）；給了 password 就加密（AES-256）。
+
+先在記憶體產生並加密，完成後才寫到磁碟：硬碟上不會出現未加密的報表，失敗也不會弄壞原本的檔案。
+"""
+from pathlib import Path
+
+from PySide6.QtCore import QBuffer, QIODevice, QMarginsF, QSizeF
 from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument
 
 
-def html_to_pdf(html, path, landscape=False):
-    writer = QPdfWriter(str(path))
+def html_to_pdf(html, path, landscape=False, password=None):
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    writer = QPdfWriter(buf)
     writer.setResolution(150)
     writer.setPageLayout(QPageLayout(QPageSize(QPageSize.A4),
                                      QPageLayout.Landscape if landscape else QPageLayout.Portrait,
@@ -14,3 +21,10 @@ def html_to_pdf(html, path, landscape=False):
     rect = writer.pageLayout().paintRectPixels(writer.resolution())
     doc.setPageSize(QSizeF(rect.width(), rect.height()))
     doc.print_(writer)
+    del writer
+    data = bytes(buf.data())
+    buf.close()
+    if password:
+        from scs.pdfcrypt import encrypt_pdf
+        data = encrypt_pdf(data, password)
+    Path(path).write_bytes(data)

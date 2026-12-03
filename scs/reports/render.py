@@ -11,6 +11,8 @@ th, td { border: 1px solid #999; padding: 2px 4px; }
 .muted { color: #666; }
 .bad { color: #b00020; font-weight: bold; }
 .big { font-size: 11pt; }
+h3 { font-size: 12pt; margin: 10px 0 2px 0; }
+.warn { background: #fff1e6; }
 """
 
 
@@ -34,7 +36,7 @@ def _check(c):
     return f"{_e(c[0])}<br/><span class='muted'>{_e(c[1])}</span>" if c else "<span class='bad'>未簽到</span>"
 
 
-SECTIONS = [("summary", "本月摘要"), ("teachers", "老師堂數"), ("students", "學生堂數"), ("details", "上課明細"),
+SECTIONS = [("summary", "本月摘要"), ("overview", "全店總覽與查帳"), ("teachers", "老師堂數"), ("students", "學生堂數"), ("details", "上課明細"),
             ("leaves", "請假／調課紀錄"), ("extensions", "到期日延長紀錄"), ("rentals", "練團室租借")]
 NUMS = "一二三四五六七八九十"
 
@@ -50,6 +52,61 @@ def _sec_summary(rep):
     out.append(_table(["時間", "事件", "操作者"],
                       [[_e(e["ts"][5:16]), _e(e["summary"]), _e(e["by_name"] or "系統")]
                        for e in rep["summary_events"]]))
+    return "".join(out)
+
+
+def _money(x):
+    return f"NT${x:,.0f}"
+
+
+def _sec_overview(rep):
+    o = rep["overview"]
+    L = o["lessons"]
+    out = [f"<p class='big'>本月實收 <b>{_money(o['received']['amount'])}</b>（{o['received']['count']} 筆繳費）　"
+           f"本月上課 <b>{L['completed']}</b> 堂（另缺席扣堂 {L['absent']} 堂）　"
+           f"上課消耗金額 <b>{_money(o['consumed_value'])}</b></p>"]
+    out.append(_table(["項目", "堂數／筆數", "金額", "說明"], [
+        ["本月收款", f"{o['received']['count']} 筆", f"<b>{_money(o['received']['amount'])}</b>",
+         "繳費日在本月、未沖銷的繳費"],
+        ["本月沖銷", f"{o['voided']['count']} 筆", _money(o["voided"]["amount"]), "輸入錯誤而沖銷的繳費（不計入收款）"],
+        ["已完成的課", f"{L['completed']} 堂", _money(sum(v['value'] for v in o['by_teacher'].values())),
+         "金額＝每堂依該筆繳費的單堂價（金額 ÷ 堂數）"],
+        ["缺席扣堂", f"{L['absent']} 堂",
+         _money(o["consumed_value"] - sum(v['value'] for v in o['by_teacher'].values())), "學生未請假缺席，照樣扣堂"],
+        ["請假／取消", f"{L['leave']} ／ {L['cancelled']} 堂", "—", "不扣堂"],
+        ["尚未上課（已排）", f"{L['scheduled']} 堂", "—", "本月還沒發生的課"],
+        ["到期作廢", f"{o['forfeited']['lessons']} 堂", _money(o["forfeited"]["value"]), "本月過了到期日、沒上完的堂數"],
+        [f"預收款餘額（截至 {_e(o['as_of'])}）", f"{o['prepaid']['lessons']} 堂", f"<b>{_money(o['prepaid']['value'])}</b>",
+         f"已收款、尚未上課也還沒到期的部分（{o['prepaid']['payments']} 筆繳費）"],
+    ]))
+    out.append("<h3>依課程</h3>")
+    out.append(_table(["課程", "完成", "缺席扣堂", "消耗金額"],
+                      [[_e(k), v["completed"], v["absent"], _money(v["value"])] for k, v in o["by_course"].items()]
+                      + [["<b>合計</b>", f"<b>{L['completed']}</b>", f"<b>{L['absent']}</b>",
+                          f"<b>{_money(o['consumed_value'])}</b>"]]))
+    out.append("<h3>依老師（已完成的課）</h3>")
+    out.append(_table(["老師", "完成堂數", "對應課程金額"],
+                      [[_e(k), v["completed"], _money(v["value"])] for k, v in o["by_teacher"].items()]))
+    out.append("<h3>本月收款（依期數）</h3>")
+    out.append(_table(["期數", "筆數", "金額", "平均每期"],
+                      [[f"{n} 期", v["count"], _money(v["amount"]), _money(v["amount"] / v["count"] / n)]
+                       for n, v in o["by_periods"].items()]))
+    def anomaly_table(rows):
+        return _table(["繳費日", "登記時間", "學生", "課程", "期數", "金額", "登記人", "原因"],
+                      [[_e(a["paid_on"][5:]), _e(a["created_at"][5:]), _e(a["student"]), _e(a["course"]),
+                        a["periods"], f"<b>{_money(a['amount'])}</b>" + ("<br/>（已沖銷）" if a["voided"] else ""),
+                        _e(a["by"]), "<span class='bad'>" + "<br/>".join(_e(r) for r in a["reasons"]) + "</span>"]
+                       for a in rows])
+
+    odd = [a for a in o["anomalies"] if a["money"]]
+    other = [a for a in o["anomalies"] if not a["money"]]
+    out.append(f"<h3>⚠ 金額怪異的繳費：{len(odd)} 筆（請查帳）</h3>")
+    out.append("<p class='muted'>檢查：金額為 0；每期金額和同類繳費的中位數差超過 25%；尾數不是整十；"
+               "3 天內同一課程重複繳費。被標示不一定是錯，請核對收據。</p>")
+    out.append(anomaly_table(odd))
+    out.append(f"<h3>登記方式需留意的繳費：{len(other)} 筆</h3>")
+    out.append("<p class='muted'>金額看起來正常，但屬於：補登過去日期、非營業時間登記，或本月沖銷。</p>")
+    out.append(anomaly_table(other))
     return "".join(out)
 
 
@@ -123,6 +180,8 @@ def monthly_html(rep, title_filter="", sections=None):
             continue
         if key == "rentals" and rep.get("rentals") is None:
             continue
+        if key == "overview" and not rep.get("overview"):
+            continue                     # 依老師／學生篩選時不印全店資料
         parts.append(f"<h2>{NUMS[n]}、{title}</h2>")
         parts.append(globals()["_sec_" + key](rep))
         n += 1

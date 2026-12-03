@@ -152,6 +152,7 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
         "student_scope": student_scope,
         "on_leave_count": len(on_leave),
         "rentals": rentals, "rental_totals": rental_totals,
+        "overview": None if (teacher_id or student_id) else store_overview(conn, year, month, now),
         "generated_at": clock.ts(now), "generated_by": generated_by,
         "audit_chain_ok": audit.verify_chain(conn) is None,
         "audit_fingerprint": audit.fingerprint(conn),
@@ -180,3 +181,177 @@ def teacher_week(conn, teacher_id, any_day, today=None):
     teacher = conn.execute("SELECT name FROM teachers WHERE id = ?", (teacher_id,)).fetchone()[0]
     return {"teacher": teacher, "days": [x.isoformat() for x in days], "slots": slots(conn), "grid": grid,
             "as_of": today.isoformat()}
+
+
+# ---------- 全店總覽與查帳 ----------
+
+DEVIATION = 0.25          # 每期金額和同類繳費的中位數差超過 25% → 標示異常
+DUP_DAYS = 3              # 同一課程 3 天內重複繳費 → 標示
+AFTER_HOURS_MIN = 60      # 營業時段前後 60 分鐘外登記 → 標示
+MIN_SAMPLES = 5           # 同類繳費至少要有 5 筆可比較，才拿來當參考價
+
+
+def _median(values):
+    v = sorted(values)
+    if not v:
+        return None
+    n = len(v)
+    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+
+def _without(values, x):
+    v = list(values)
+    if x in v:
+        v.remove(x)
+    return v
+
+
+def store_overview(conn, year, month, now=None):
+    """整間門市的總資料：上了幾堂課、收了多少錢、消耗多少、預收餘額，以及金額怪異的繳費（查帳用）。"""
+    from ..services.payments import CONSUMING
+    now = now or clock.now()
+    start, end = _month_range(year, month)
+    as_of = min(end, now.date())
+    s, e = start.isoformat(), end.isoformat()
+
+    pays = {r["id"]: r for r in conn.execute(
+        "SELECT p.*, e.course_type_id, s.name AS student, "
+        f"{_name('display_name', 'u')} AS by_name FROM payments p "
+        "JOIN enrollments e ON e.id = p.enrollment_id JOIN students s ON s.id = e.student_id "
+        "JOIN users u ON u.id = p.received_by")}
+
+    def unit(pid):
+        p = pays.get(pid)
+        return p["amount"] / p["lessons_total"] if p and p["lessons_total"] else 0
+
+    labels = {}
+
+    def label(ct):
+        if ct not in labels:
+            labels[ct] = course_label(conn, ct)
+        return labels[ct]
+
+    # 本月課堂
+    counts = defaultdict(int)
+    by_course = defaultdict(lambda: {"completed": 0, "absent": 0, "value": 0.0})
+    by_teacher = defaultdict(lambda: {"completed": 0, "value": 0.0})
+    for r in conn.execute("SELECT l.status, l.payment_id, t.name AS teacher, e.course_type_id FROM lessons l "
+                          "JOIN enrollments e ON e.id = l.enrollment_id JOIN teachers t ON t.id = l.teacher_id "
+                          "WHERE l.lesson_date BETWEEN ? AND ?", (s, e)):
+        counts[r["status"]] += 1
+        if r["status"] in CONSUMING:
+            c = by_course[label(r["course_type_id"])]
+            c[r["status"]] += 1
+            c["value"] += unit(r["payment_id"])
+        if r["status"] == "completed":
+            by_teacher[r["teacher"]]["completed"] += 1
+            by_teacher[r["teacher"]]["value"] += unit(r["payment_id"])
+    consumed_value = sum(c["value"] for c in by_course.values())
+
+    # 收款、沖銷
+    received = [p for p in pays.values() if s <= p["paid_on"] <= e and not p["voided_at"]]
+    voided = [p for p in pays.values() if p["voided_at"] and s <= p["voided_at"][:10] <= e]
+    by_periods = defaultdict(lambda: {"count": 0, "amount": 0})
+    for p in received:
+        by_periods[p["periods"]]["count"] += 1
+        by_periods[p["periods"]]["amount"] += p["amount"]
+
+    # 到期作廢、預收款餘額（尚未上課的已收款）
+    consumed = dict(conn.execute(
+        f"SELECT payment_id, COUNT(*) FROM lessons WHERE status IN ({','.join('?' * len(CONSUMING))}) "
+        "AND lesson_date <= ? GROUP BY payment_id", (*CONSUMING, as_of.isoformat())).fetchall())
+    ext = dict(conn.execute("SELECT payment_id, SUM(days) FROM payment_extensions WHERE status = 'approved' "
+                            "GROUP BY payment_id").fetchall())
+    forfeited = {"lessons": 0, "value": 0.0}
+    prepaid = {"lessons": 0, "value": 0.0, "payments": 0}
+    for pid, p in pays.items():
+        if p["voided_at"] or p["paid_on"] > as_of.isoformat():
+            continue
+        until = date.fromisoformat(p["base_valid_until"]) + timedelta(days=ext.get(pid, 0))
+        left = max(0, p["lessons_total"] - consumed.get(pid, 0))
+        if not left:
+            continue
+        lost_on = until + timedelta(days=1)          # 到期日當天仍可上課，隔天才作廢
+        if start <= lost_on <= as_of:
+            forfeited["lessons"] += left
+            forfeited["value"] += left * unit(pid)
+        elif lost_on > as_of:
+            prepaid["lessons"] += left
+            prepaid["value"] += left * unit(pid)
+            prepaid["payments"] += 1
+
+    # 金額異常
+    per_period = [(p["course_type_id"], p["periods"], p["amount"] / p["periods"])
+                  for p in pays.values() if not p["voided_at"] and p["amount"] > 0]
+    groups = defaultdict(list)
+    for ct, n, v in per_period:
+        groups[(ct, n)].append(v)
+        groups[(ct,)].append(v)
+        groups[()].append(v)
+    sl = slots(conn)
+    open_min = int(sl[0][:2]) * 60 + int(sl[0][3:]) - AFTER_HOURS_MIN if sl else 0
+    end_t = slot_end(sl[-1]) if sl else "23:59"
+    close_min = int(end_t[:2]) * 60 + int(end_t[3:]) + AFTER_HOURS_MIN
+
+    def reasons_for(p):
+        """回傳 (金額怪異的原因, 登記方式需留意的原因)。"""
+        money, out = [], []
+        if p["voided_at"]:
+            out.append(f"已沖銷（{p['void_reason']}）")
+        if p["amount"] == 0:
+            money.append("金額為 0")
+        elif not p["voided_at"]:
+            mine = p["amount"] / p["periods"]
+            for key, what in (((p["course_type_id"], p["periods"]), f"同課程繳 {p['periods']} 期"),
+                              ((p["course_type_id"],), "同課程"), ((), "全店")):
+                ref = _median(_without(groups[key], mine))
+                if ref is not None and len(groups[key]) - 1 >= MIN_SAMPLES:
+                    diff = (mine - ref) / ref
+                    if abs(diff) > DEVIATION:
+                        money.append(f"每期 NT${mine:,.0f}，{what}一般約 NT${ref:,.0f}"
+                                   f"（{'高' if diff > 0 else '低'} {abs(diff):.0%}）")
+                    break
+            if p["amount"] % 10:
+                money.append("金額尾數不是整十（可能打錯）")
+        created = p["created_at"]
+        late = (date.fromisoformat(created[:10]) - date.fromisoformat(p["paid_on"])).days
+        if late > 0:
+            out.append(f"補登 {late} 天前的繳費")
+        hm = int(created[11:13]) * 60 + int(created[14:16])
+        if hm < open_min or hm > close_min:
+            out.append(f"非營業時間登記（{created[11:16]}）")
+        dup = [q for q in by_enr[p["enrollment_id"]] if q["id"] != p["id"]
+               and not q["voided_at"] and not p["voided_at"]
+               and abs((date.fromisoformat(q["paid_on"]) - date.fromisoformat(p["paid_on"])).days) <= DUP_DAYS]
+        if dup:
+            money.append(f"{DUP_DAYS} 天內同一課程重複繳費（另一筆 {dup[0]['paid_on']} NT${dup[0]['amount']:,}）")
+        return money, out
+
+    by_enr = defaultdict(list)
+    for q in pays.values():
+        by_enr[q["enrollment_id"]].append(q)
+    relevant = [p for p in pays.values()
+                if s <= p["paid_on"] <= e or s <= p["created_at"][:10] <= e
+                or (p["voided_at"] and s <= p["voided_at"][:10] <= e)]
+    anomalies = []
+    for p in sorted(relevant, key=lambda x: (x["paid_on"], x["id"])):
+        money, other = reasons_for(p)
+        if money or other:
+            anomalies.append({"id": p["id"], "paid_on": p["paid_on"], "created_at": p["created_at"][:16],
+                              "student": p["student"], "course": label(p["course_type_id"]),
+                              "periods": p["periods"], "amount": p["amount"], "by": p["by_name"],
+                              "voided": bool(p["voided_at"]), "money": bool(money), "reasons": money + other})
+
+    return {
+        "as_of": as_of.isoformat(),
+        "lessons": {k: counts.get(k, 0) for k in ("completed", "absent", "leave", "cancelled", "scheduled")},
+        "by_course": {k: dict(v, value=round(v["value"])) for k, v in sorted(by_course.items())},
+        "by_teacher": {k: dict(v, value=round(v["value"])) for k, v in sorted(by_teacher.items())},
+        "consumed_value": round(consumed_value),
+        "received": {"count": len(received), "amount": sum(p["amount"] for p in received)},
+        "by_periods": {k: by_periods[k] for k in sorted(by_periods)},
+        "voided": {"count": len(voided), "amount": sum(p["amount"] for p in voided)},
+        "forfeited": {"lessons": forfeited["lessons"], "value": round(forfeited["value"])},
+        "prepaid": {"lessons": prepaid["lessons"], "value": round(prepaid["value"]), "payments": prepaid["payments"]},
+        "anomalies": anomalies,
+    }

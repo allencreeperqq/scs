@@ -80,10 +80,12 @@ class ReviewDialog(QDialog):
             alerts.info(self, "沒有雙方都未到的課")
             return
         names = "、".join(f"{r['start_time']} {r['student']}" for r in targets)
-        if not alerts.confirm_important(self, "標記缺席", f"以下 {len(targets)} 堂將標記為缺席並扣學生堂數：", names):
+        reason = alerts.ask_reason(self, "標記缺席", f"以下 {len(targets)} 堂將標記為缺席並扣學生堂數：", names,
+                                   default="未到也沒有事先請假")
+        if reason is None:
             return
         for r in targets:
-            if not alerts.run(self, review.mark_absent, self.conn, self.session, r["id"])[0]:
+            if not alerts.run(self, review.mark_absent, self.conn, self.session, r["id"], reason=reason)[0]:
                 break
         self.refresh()
 

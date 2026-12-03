@@ -3,13 +3,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QFileDialog, QFormLayout, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QPushButton, QRadioButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                               QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from scs import audit, clock
 from scs.db import transaction
 from scs.reports import data, render
-from scs.services import people
+from scs.services import people, report_lock
 from ui import alerts
 from ui.pdf import html_to_pdf
 
@@ -52,7 +53,8 @@ class ReportsPage(QWidget):
             self.sec_boxes[key] = cb
             grid.addWidget(cb, i // 4, i % 4)
         quick = QHBoxLayout()
-        for text, keys in (("全選", None), ("只印學生堂數", {"students"}), ("只印老師堂數", {"teachers"})):
+        for text, keys in (("全選", None), ("只印全店總覽與查帳", {"overview"}), ("只印學生堂數", {"students"}),
+                           ("只印老師堂數", {"teachers"})):
             qb = QPushButton(text)
             qb.clicked.connect(lambda _=False, keys=keys: self.pick_sections(keys))
             quick.addWidget(qb)
@@ -92,11 +94,33 @@ class ReportsPage(QWidget):
         self.w_date.setDate(QDate(today.year, today.month, today.day))
         f2.addRow("老師", self.w_teacher)
         f2.addRow("該週任一天", self.w_date)
+        wn = QLabel("週行程表是給老師看的，不加密（不含金額）。")
+        wn.setObjectName("muted")
+        f2.addRow("", wn)
         b2 = QPushButton("匯出週行程 PDF")
         b2.setProperty("kind", "primary")
         b2.clicked.connect(self.export_week)
         f2.addRow("", b2)
         lay.addWidget(box2)
+
+        boxp = QFrame()
+        boxp.setObjectName("card")
+        vp = QVBoxLayout(boxp)
+        vp.addWidget(QLabel("<b>🔒 報表 PDF 密碼（管理員層級）</b>"))
+        self.pw_label = QLabel()
+        self.pw_label.setWordWrap(True)
+        vp.addWidget(self.pw_label)
+        rowp = QHBoxLayout()
+        self.pw_set = QPushButton("設定／變更報表密碼")
+        self.pw_set.clicked.connect(self.set_report_password)
+        self.pw_show = QPushButton("查看報表密碼")
+        self.pw_show.setToolTip("忘記密碼、或要打開以前的舊報表時使用（會留下紀錄）")
+        self.pw_show.clicked.connect(self.show_report_password)
+        rowp.addWidget(self.pw_set)
+        rowp.addWidget(self.pw_show)
+        rowp.addStretch()
+        vp.addLayout(rowp)
+        lay.addWidget(boxp)
 
         box3 = QFrame()
         box3.setObjectName("card")
@@ -127,6 +151,21 @@ class ReportsPage(QWidget):
     def reload(self):
         from ui.history import history_dir
         from scs.db import get_setting
+        inf = report_lock.info(self.conn)
+        s = self.get_session()
+        can = s is not None and s.can(report_lock.PERM)
+        if inf:
+            self.pw_label.setText(
+                f"月報 PDF（含 history 每月自動總表）都會加密，開啟時要輸入報表密碼。"
+                f"<br/>目前密碼由 {inf['set_by']} 於 {inf['set_at'][:16]} 設定"
+                + ("" if can else "；只有管理員以上可以變更或查看。"))
+        else:
+            self.pw_label.setText(
+                "<span style='color:#c0392b'><b>尚未設定報表密碼</b>：設定之前不能匯出月報，"
+                "history 每月自動總表也會等設定好才補做。</span>"
+                + ("" if can else "<br/>請管理員以上登入後設定。"))
+        self.pw_set.setEnabled(can)
+        self.pw_show.setEnabled(can and inf is not None)
         folder = history_dir(self.conn)
         last = get_setting(self.conn, "history_last_month")
         self.hist_label.setText(
@@ -144,23 +183,69 @@ class ReportsPage(QWidget):
         for s in people.search_students(self.conn, limit=5000):
             self.m_student.addItem(s["name"], s["id"])
 
-    def _save(self, default_name, html, landscape, what):
+    def _save(self, default_name, html, landscape, what, password=None):
         path, _ = QFileDialog.getSaveFileName(self, "儲存 PDF", str(Path.home() / default_name), "PDF (*.pdf)")
         if not path:
             return
         if not path.lower().endswith(".pdf"):
             path += ".pdf"
-        html_to_pdf(html, path, landscape=landscape)
+        try:
+            html_to_pdf(html, path, landscape=landscape, password=password)
+        except (OSError, ValueError) as e:
+            alerts.error(self, f"PDF 匯出失敗：{e}")
+            return
         s = self.get_session()
         with transaction(self.conn):
-            audit.log(self.conn, s.user_id, "report.export", after={"what": what, "path": path})
-        alerts.info(self, "已匯出 PDF")
+            audit.log(self.conn, s.user_id, "report.export",
+                      after={"what": what, "path": path, "encrypted": bool(password)})
+        alerts.info(self, "已匯出 PDF（已加密，開啟時要輸入報表密碼）" if password else "已匯出 PDF")
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def set_report_password(self):
+        d = ReportPasswordDialog(self, first=not report_lock.is_set(self.conn))
+        if d.exec() != QDialog.Accepted:
+            return
+        if alerts.run(self, report_lock.set_password, self.conn, self.get_session(), d.new.text(), d.login.text(),
+                      success="已設定報表密碼")[0]:
+            self.reload()
+            from ui.history import export_due
+            try:
+                export_due(self.conn)          # 之前因為沒有密碼而延後的每月總表，現在補做
+            except Exception:                  # noqa: BLE001 —— 補做失敗不影響設定
+                pass
+            self.reload()
+
+    def show_report_password(self):
+        pw = alerts.confirm_critical(self, "查看報表密碼", "請輸入您的登入密碼。",
+                                     "會顯示目前與以前用過的報表密碼（舊報表用當時的密碼開啟），並留下紀錄。")
+        if pw is None:
+            return
+        ok, rows = alerts.run(self, report_lock.reveal, self.conn, self.get_session(), pw)
+        if not ok:
+            return
+        lines = [f"{'目前' if i == 0 else '以前'}：{p}　（{by} 於 {at[:16]} 設定"
+                 + ("，之後匯出的報表都用這組）" if i == 0 else f"，用於 {at[:10]} ～ {rows[i - 1][0][:10]} 匯出的報表）")
+                 for i, (at, by, p) in enumerate(rows)]
+        d = QDialog(self)
+        d.setWindowTitle("報表密碼")
+        v = QVBoxLayout(d)
+        lab = QLabel("\n".join(lines))
+        from PySide6.QtCore import Qt
+        lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        v.addWidget(lab)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok)
+        bb.accepted.connect(d.accept)
+        v.addWidget(bb)
+        d.exec()
 
     def export_month(self):
         from scs.auth import require
         s = self.get_session()
         if not alerts.run(self, require, s, "report_export")[0]:
+            return
+        password = report_lock.current(self.conn)
+        if not password:
+            alerts.error(self, "尚未設定報表密碼，不能匯出月報。\n請管理員以上在本頁「報表 PDF 密碼」設定後再匯出。")
             return
         y, m = self.year.value(), self.month.value()
         sections = {k for k, cb in self.sec_boxes.items() if cb.isChecked()}
@@ -172,7 +257,8 @@ class ReportsPage(QWidget):
                                   student_scope="all" if self.scope_all.isChecked() else "lessons")
         filt = "".join(f"（{c.currentText()}）" for c in (self.m_teacher, self.m_student) if c.currentData())
         self._save(f"月報_{y}-{m:02d}{filt}.pdf", render.monthly_html(rep, filt, sections), True,
-                   f"月報 {y}-{m:02d}{filt}（{'、'.join(t for k, t in render.SECTIONS if k in sections)}）")
+                   f"月報 {y}-{m:02d}{filt}（{'、'.join(t for k, t in render.SECTIONS if k in sections)}）",
+                   password=password)
 
     def pick_sections(self, keys):
         for k, cb in self.sec_boxes.items():
@@ -185,3 +271,43 @@ class ReportsPage(QWidget):
         w = data.teacher_week(self.conn, self.w_teacher.currentData(), self.w_date.date().toPython())
         self._save(f"週行程_{w['teacher']}_{w['days'][0]}.pdf", render.week_html(w), True,
                    f"週行程 {w['teacher']} {w['days'][0]}")
+
+
+class ReportPasswordDialog(QDialog):
+    def __init__(self, parent, first=True):
+        super().__init__(parent)
+        self.setWindowTitle("設定報表密碼" if first else "變更報表密碼")
+        self.setMinimumWidth(440)
+        v = QVBoxLayout(self)
+        msg = QLabel("月報 PDF 會用這組密碼加密，開啟 PDF 時要輸入。請交給需要看報表的管理員保管。"
+                     + ("" if first else "<br/><b>注意：以前匯出的 PDF 仍是舊密碼</b>（可用「查看報表密碼」找到）。"))
+        msg.setWordWrap(True)
+        v.addWidget(msg)
+        f = QFormLayout()
+        self.new, self.again, self.login = QLineEdit(), QLineEdit(), QLineEdit()
+        for w in (self.new, self.again, self.login):
+            w.setEchoMode(QLineEdit.Password)
+        self.new.setPlaceholderText(f"至少 {report_lock.MIN_LEN} 個字")
+        f.addRow("新的報表密碼", self.new)
+        f.addRow("再輸入一次", self.again)
+        f.addRow("您的登入密碼", self.login)
+        v.addLayout(f)
+        self.err = QLabel()
+        self.err.setStyleSheet("color:#c0392b;")
+        v.addWidget(self.err)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("儲存")
+        bb.button(QDialogButtonBox.Cancel).setText("取消")
+        bb.accepted.connect(self.check)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def check(self):
+        if len(self.new.text()) < report_lock.MIN_LEN:
+            self.err.setText(f"報表密碼至少 {report_lock.MIN_LEN} 個字")
+        elif self.new.text() != self.again.text():
+            self.err.setText("兩次輸入的報表密碼不一樣")
+        elif not self.login.text():
+            self.err.setText("請輸入您的登入密碼")
+        else:
+            self.accept()

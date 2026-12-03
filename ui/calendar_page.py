@@ -1,16 +1,17 @@
 """日曆：日檢視（時段 × 教室／老師）、週檢視（時段 × 星期）與月檢視，可依老師、教室、樂器、學生篩選（需求 1）。
 
 表頭的分隔線可以用滑鼠拖曳調整欄寬、列高，會記在資料庫（每種檢視各自記住）。
+課堂方塊可以用滑鼠拖到別的格子調課：放開後跳出警告，必須輸入調課原因才會生效。
 """
 import json
 import sqlite3
 from calendar import monthrange
 from datetime import date, timedelta
 
-from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QMimeData, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QDrag, QFont, QIcon, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView,
+                               QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from scs.db import get_setting, set_setting
 from scs.services import lessons, people, prefs as prefs_svc, rentals as rentals_svc
@@ -19,6 +20,7 @@ from ui.schedule_dialog import ScheduleDialog
 from ui.style import LESSON_COLORS
 
 WEEKDAYS = "一二三四五六日"
+LESSON_MIME = "application/x-dreamon-lesson"
 
 
 def lesson_state(r):
@@ -126,10 +128,43 @@ class LessonChip(QPushButton):
         self.setStyleSheet(f"QPushButton{{background:{bg};color:{fg};text-align:left;padding:2px 5px;"
                            f"border:{edge};border-radius:4px;font-size:{font_px}px;}}"
                            f"QPushButton:hover{{border:3px solid {border or fg};background:{bg};}}")
+        # 只有「已排定、雙方都還沒簽到」的課可以拖曳調課
+        self.draggable = st == "scheduled"
         self.setToolTip(f"{r['lesson_date']} {r['start_time']}–{lessons.slot_end(r['start_time'])}\n"
                         f"{r['student']}／{r['teacher']}／{r['room']}\n"
-                        f"簽到：{marks}　狀態：{lessons.STATUS_LABELS[r['status']]}")
+                        f"簽到：{marks}　狀態：{lessons.STATUS_LABELS[r['status']]}"
+                        + ("\n（可按住拖曳到其他格子調課）" if self.draggable else ""))
         self.lesson_id = r["id"]
+        self._press = None
+        self.on_drag_done = None      # 拖曳完全結束後呼叫（由日曆頁設定）
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            self._press = ev.position().toPoint()
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if (self.draggable and self._press is not None and ev.buttons() & Qt.LeftButton
+                and (ev.position().toPoint() - self._press).manhattanLength() >= QApplication.startDragDistance()):
+            hot = self._press
+            self._press = None
+            self.setDown(False)                     # 拖曳不算「點擊」，不會打開課堂視窗
+            drag = QDrag(self)
+            mime = QMimeData()
+            mime.setData(LESSON_MIME, str(self.lesson_id).encode())
+            drag.setMimeData(mime)
+            drag.setPixmap(self.grab())
+            drag.setHotSpot(hot)
+            done = self.on_drag_done
+            drag.exec(Qt.MoveAction)                # 拖曳期間會停在這裡，放開滑鼠才往下走
+            if done:
+                done()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        self._press = None
+        super().mouseReleaseEvent(ev)
 
 
 RENTAL_COLORS = {None: ("#f3e8ff", "#5b2a86"), 1: ("#e6dcf5", "#3d1f63"), 0: ("#eeeeee", "#888888")}
@@ -161,6 +196,13 @@ class RentalChip(QPushButton):
 class CalendarPage(QWidget):
     changed = Signal()
     MODES = (("日", "day"), ("週", "week"), ("月", "month"))
+    HINTS = {
+        "day": "點課堂方塊可簽到／請假／調課；按住方塊拖到別格可直接調課（換時段、換教室，依老師檢視時可換老師）；"
+               "雙擊空白格新增課堂，練團室欄則是新增租借。拖曳表頭分隔線可調整欄寬與列高。",
+        "week": "點課堂方塊可簽到／請假／調課；按住方塊拖到別格可直接調課；雙擊空白格新增課堂；雙擊上方日期切到日檢視。"
+                "拖曳表頭分隔線可調整欄寬與列高。",
+        "month": "點課堂方塊可簽到／請假／調課；按住方塊拖到別天可調課（時段不變）；雙擊日期切到該天的日檢視。",
+    }
 
     def __init__(self, conn, get_session):
         super().__init__()
@@ -169,6 +211,7 @@ class CalendarPage(QWidget):
         self.anchor = date.today()
         self.mode = self.prefs["default_view"]
         self.drawing = False
+        self.pending_drop = None   # 拖曳調課：(課堂編號, 目標)
         self.columns = []          # 日檢視目前的欄（教室或老師）
         self.layout_cache = {}     # 拖曳中先記在記憶體，停止拖曳 0.5 秒後才寫入資料庫
         self.save_timer = QTimer(self)
@@ -250,6 +293,8 @@ class CalendarPage(QWidget):
         hh.sectionResized.connect(self.col_resized)
         vh.sectionResized.connect(self.row_resized)
         hh.sectionDoubleClicked.connect(self.header_double_clicked)
+        self.table.viewport().setAcceptDrops(True)          # 拖曳課堂方塊調課
+        self.table.viewport().installEventFilter(self)
         lay.addWidget(self.table)
         self.hint = QLabel()
         self.hint.setObjectName("muted")
@@ -332,11 +377,7 @@ class CalendarPage(QWidget):
         for m, b in self.mode_buttons.items():
             b.setChecked(m == self.mode)
         self.day_cols.setVisible(self.mode == "day")
-        self.hint.setText({
-            "day": "點課堂方塊可簽到／請假／調課；雙擊空白格可在該時段（該教室）新增課堂，練團室欄則是新增租借。紫色方塊是團室租借。拖曳表頭分隔線可調整欄寬與列高。",
-            "week": "點課堂方塊可簽到／請假／調課；雙擊空白格新增課堂；雙擊上方日期切到日檢視。拖曳表頭分隔線可調整欄寬與列高。",
-            "month": "點課堂方塊可簽到／請假／調課；雙擊日期切到該天的日檢視。拖曳表頭分隔線可調整欄寬與列高。",
-        }[self.mode])
+        self.refresh_hint()
         self.drawing = True
         try:
             {"day": self.draw_day, "week": self.draw_week, "month": self.draw_month}[self.mode]()
@@ -437,6 +478,7 @@ class CalendarPage(QWidget):
         border = self.tcolors.get(r["teacher_id"]) if self.prefs["teacher_border"] else None
         c = LessonChip(r, compact, self.prefs["chip_detail"], max(10, self.prefs["font_size"] - 2), border)
         c.clicked.connect(lambda _=False, lid=r["id"]: self.open_lesson(lid))
+        c.on_drag_done = self.finish_drag
         return c
 
     def rental_chip(self, x, first=True, compact=False):
@@ -647,6 +689,130 @@ class CalendarPage(QWidget):
         if open_rental(self.conn, self.get_session(), rental_id, self):
             self.refresh()
             self.changed.emit()
+
+    # ----- 拖曳調課 -----
+    def eventFilter(self, obj, ev):
+        if obj is self.table.viewport() and ev.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop,
+                                                           QEvent.DragLeave):
+            if ev.type() == QEvent.DragLeave:
+                self.refresh_hint()
+                return True
+            if not ev.mimeData().hasFormat(LESSON_MIME):
+                return False
+            lid = int(bytes(ev.mimeData().data(LESSON_MIME)).decode())
+            idx = self.table.indexAt(ev.position().toPoint())
+            target = self.drop_target(lid, idx.row(), idx.column()) if idx.isValid() else None
+            if ev.type() == QEvent.Drop:
+                self.refresh_hint()
+                if target:
+                    ev.acceptProposedAction()
+                    self.pending_drop = (lid, target)     # 先記下，等拖曳完全結束（finish_drag）才跳視窗
+                else:
+                    ev.ignore()
+                return True
+            if target is None:
+                if ev.type() == QEvent.DragEnter:
+                    ev.acceptProposedAction()       # 先接受，之後移動時才收得到 DragMove
+                else:
+                    ev.ignore()
+                self.hint.setText("拖到要調去的格子再放開")
+            else:
+                ev.acceptProposedAction()
+                self.hint.setText(f"放開滑鼠 → 調到 {self.describe(target)}（放開後要填調課原因）")
+            return True
+        return super().eventFilter(obj, ev)
+
+    def finish_drag(self):
+        """拖曳結束、系統放開滑鼠後才跳出原因視窗；在拖曳途中開視窗或重畫日曆，可能讓程式卡住。"""
+        self.refresh_hint()
+        if self.pending_drop:
+            (lid, target), self.pending_drop = self.pending_drop, None
+            QTimer.singleShot(0, lambda: self.move_lesson(lid, target))
+
+    def describe(self, t):
+        d = date.fromisoformat(t["lesson_date"])
+        room = self.conn.execute("SELECT name FROM rooms WHERE id = ?", (t["room_id"],)).fetchone()
+        teacher = self.conn.execute("SELECT name FROM teachers WHERE id = ?", (t["teacher_id"],)).fetchone()
+        return (f"{d.month}/{d.day}（{WEEKDAYS[d.weekday()]}）{t['start_time']}–{lessons.slot_end(t['start_time'])}　"
+                f"{room[0] if room else '?'}　{teacher[0] if teacher else '?'}")
+
+    def drop_target(self, lesson_id, row, col):
+        """放在 (row, col) 代表要調到哪裡：回傳 {lesson_date, start_time, room_id, teacher_id}；None = 沒變或放不了。"""
+        les = self.conn.execute("SELECT * FROM lessons WHERE id = ?", (lesson_id,)).fetchone()
+        if les is None or row < 0 or col < 0:
+            return None
+        sl = lessons.slots(self.conn)
+        t = {"lesson_date": les["lesson_date"], "start_time": les["start_time"], "room_id": les["room_id"],
+             "teacher_id": les["teacher_id"]}
+        if self.mode == "month":
+            d = self.month_cells.get((row, col))
+            if d is None:
+                return None
+            t["lesson_date"] = d.isoformat()
+        else:
+            if row >= len(sl):
+                return None
+            t["start_time"] = sl[row]
+            if self.mode == "week":
+                days = self.week_days()
+                if col >= len(days):
+                    return None
+                t["lesson_date"] = days[col].isoformat()
+            else:
+                t["lesson_date"] = self.anchor.isoformat()
+                if col >= len(self.columns):
+                    return None
+                cid = self.columns[col][0]
+                if self.day_cols.currentData() == "room":
+                    t["room_id"] = cid
+                else:
+                    t["teacher_id"] = cid
+        if all(t[k] == les[k] for k in t):
+            return None
+        return t
+
+    def move_lesson(self, lesson_id, target):
+        from scs.errors import SCSError
+        from ui import alerts
+        from ui.notify_dialog import NotifyDialog
+        les = self.conn.execute("SELECT * FROM lessons WHERE id = ?", (lesson_id,)).fetchone()
+        r = next((x for x in lessons.lessons_between(self.conn, les["lesson_date"], les["lesson_date"])
+                  if x["id"] == lesson_id), None)
+        if r is None:
+            return
+        note = ""
+        # 拖到別的時段時，原教室若被占用就自動換一間可用的教室
+        if not (self.mode == "day" and self.day_cols.currentData() == "room"):
+            free = lessons.available_rooms(self.conn, les["enrollment_id"], target["lesson_date"],
+                                           target["start_time"], ignore_lesson_id=lesson_id)
+            ids = [x["id"] for x in free]
+            if ids and target["room_id"] not in ids:
+                old = r["room"]
+                target = dict(target, room_id=ids[0])
+                note = f"\n※ 原教室 {old} 在那個時段不能用，自動改到 {free[0]['name']}"
+        course = f"{r['instrument']}{'一二三'[r['level'] - 1]}級"
+        before = self.describe({"lesson_date": les["lesson_date"], "start_time": les["start_time"],
+                                "room_id": les["room_id"], "teacher_id": les["teacher_id"]})
+        reason = alerts.ask_reason(self, "拖曳調課", f"確定要把 {r['student']}（{course}）調課嗎？",
+                                   f"原本：{before}\n改到：{self.describe(target)}{note}\n"
+                                   "調課後會提醒你通知學生與老師。")
+        if reason is None:
+            return
+        session = self.get_session()
+        try:
+            lessons.reschedule_lesson(self.conn, session, lesson_id, target["lesson_date"], target["start_time"],
+                                      target["room_id"], target["teacher_id"], reason=reason)
+        except SCSError as e:
+            alerts.error(self, e, "不能調到這裡")
+            return
+        alerts.info(self, "已調課")
+        self.refresh()
+        self.changed.emit()
+        NotifyDialog(self.conn, session, lesson_id, self).exec()
+        self.changed.emit()
+
+    def refresh_hint(self):
+        self.hint.setText(self.HINTS[self.mode])
 
     def open_lesson(self, lesson_id):
         d = LessonDialog(self.conn, self.get_session(), lesson_id, self)

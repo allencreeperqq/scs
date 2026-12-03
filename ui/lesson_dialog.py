@@ -159,8 +159,9 @@ class LessonDialog(QDialog):
                 alerts.info(self, f"{label}已到課" + ("，本堂完成 ✅" if completed else ""))
                 self.after()
             return
-        reason, ok = QInputDialog.getText(self, "取消勾選", f"取消「{label}已到課」的原因：")
-        if not ok:
+        reason = alerts.ask_reason(self, "取消勾選", f"確定取消「{label}已到課」？",
+                                   f"{self.L['lesson_date']} {self.L['start_time']}　{self.L['student']}")
+        if reason is None:
             return
         if self.L["status"] == "completed":
             pw = alerts.confirm_critical(self, "撤銷已完成課堂", "這堂課已完成並計入堂數，撤銷會影響薪資與堂數計算。",
@@ -168,8 +169,6 @@ class LessonDialog(QDialog):
             if pw is None:
                 return
         else:
-            if not alerts.confirm_important(self, "取消勾選", f"確定取消「{label}已到課」？", f"原因：{reason}"):
-                return
             pw = None
         if alerts.run(self, attendance.revoke_check, self.conn, self.session, self.lesson_id, party, reason,
                       password=pw, success="已取消勾選")[0]:
@@ -207,21 +206,22 @@ class LessonDialog(QDialog):
             self.build()
 
     def do_cancel(self):
-        reason, ok = QInputDialog.getText(self, "取消課堂", "取消原因：")
-        if not ok:
-            return
-        if not alerts.confirm_important(self, "取消課堂", "確定取消這堂課？取消不扣堂。", f"原因：{reason}"):
+        reason = alerts.ask_reason(self, "取消課堂", "確定取消這堂課？取消不扣堂。",
+                                   f"{self.L['lesson_date']} {self.L['start_time']}　{self.L['student']}／"
+                                   f"{self.L['teacher']}／{self.L['room']}")
+        if reason is None:
             return
         if alerts.run(self, lessons.cancel_lesson, self.conn, self.session, self.lesson_id, reason,
                       success="已取消課堂")[0]:
             self.after(notify=True)
 
     def do_absent(self):
-        if not alerts.confirm_important(self, "標記缺席", f"{self.L['student']} 未到也沒有事先請假？",
-                                        "缺席會扣學生 1 堂，且不計入老師堂數。"):
+        reason = alerts.ask_reason(self, "標記缺席", f"{self.L['student']} 未到也沒有事先請假？",
+                                   "缺席會扣學生 1 堂，且不計入老師堂數。", default="未到也沒有事先請假")
+        if reason is None:
             return
         if alerts.run(self, review.mark_absent, self.conn, self.session,
-                      self.lesson_id, success="已標記缺席")[0]:
+                      self.lesson_id, reason=reason, success="已標記缺席")[0]:
             self.after()
 
     def do_extension(self, leave_request_id):

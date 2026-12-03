@@ -136,6 +136,8 @@ class TestHistoryExport(Base):
         self.assertEqual(history.months_due(self.conn, date(2027, 1, 3)), [(2026, 10), (2026, 11), (2026, 12)])
         with tempfile.TemporaryDirectory() as d:
             conn = db.connect(os.path.join(d, "scs.db"))
+            from tests.test_v7_features import _set_pw_direct
+            _set_pw_direct(conn, "hist-pass-1")          # v0.7 起要先設定報表密碼
             paths = history.export_due(conn, datetime(2027, 1, 2, 9, 0))
             self.assertEqual([p.name for p in paths], ["2026年12月_總表.pdf"])
             self.assertEqual(paths[0].parent.name, "history")

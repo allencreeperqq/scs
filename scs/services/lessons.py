@@ -133,18 +133,23 @@ def available_rooms(conn, enrollment_id, lesson_date, start_time, ignore_lesson_
 # ---------- 排課 ----------
 
 def schedule_lesson(conn, session, enrollment_id, lesson_date, start_time, room_id, teacher_id=None,
-                    makeup_of=None, now=None):
+                    makeup_of=None, now=None, reason=None):
+    """reason：安排調課（makeup_of）時必填的調課原因，寫進紀錄與月報摘要。"""
     now = begin(conn, session, "schedule", now)
+    if makeup_of:
+        reason = need(reason, "請填寫調課原因")
     _check_slot(conn, start_time)
     d = clock.parse_date(lesson_date)
     en = row_or_error(conn, "SELECT * FROM enrollments WHERE id = ?", (enrollment_id,), "找不到報名資料")
     teacher_id = teacher_id or en["teacher_id"]
 
     with transaction(conn):            # 檢查與寫入在同一個交易，避免同時排進同一個時段
-        return _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, teacher_id, makeup_of, now)
+        return _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, teacher_id, makeup_of, now,
+                                reason)
 
 
-def _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, teacher_id, makeup_of, now):
+def _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, teacher_id, makeup_of, now,
+                     reason=None):
     reasons = find_conflicts(conn, enrollment_id, d, start_time, room_id, teacher_id)
     if makeup_of:
         orig = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (makeup_of,), "找不到原課堂")
@@ -171,9 +176,14 @@ def _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, t
         " makeup_of, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
         (enrollment_id, payment_id, teacher_id, room_id, d.isoformat(), start_time, makeup_of,
          session.user_id, clock.ts(now)))
+    summary = None
+    if makeup_of:
+        summary = (f"安排調課：{_who(conn, cur.lastrowid)} {orig['lesson_date']} {orig['start_time']} 請假 → "
+                   f"{d.isoformat()} {start_time}" + f"（原因：{reason}）")
+        conn.execute("UPDATE lessons SET status_note = ? WHERE id = ?", (f"調課：{reason}", cur.lastrowid))
     audit.log(conn, session.user_id, "lesson.create", "lesson", cur.lastrowid,
               after={"date": d.isoformat(), "time": start_time, "room": room_id, "teacher": teacher_id,
-                     "makeup_of": makeup_of}, now=now)
+                     "makeup_of": makeup_of, "reason": reason}, summary=summary, now=now)
     if makeup_of:
         _notify_both(conn, cur.lastrowid, "調課", now)
     return cur.lastrowid
@@ -195,9 +205,23 @@ def schedule_weekly(conn, session, enrollment_id, first_date, start_time, room_i
     return ids
 
 
+def _who(conn, lesson_id):
+    r = conn.execute("SELECT s.name FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "
+                     "JOIN students s ON s.id = e.student_id WHERE l.id = ?", (lesson_id,)).fetchone()
+    return r[0] if r else ""
+
+
+def _place(conn, date_s, time_s, room_id, teacher_id):
+    room = conn.execute("SELECT name FROM rooms WHERE id = ?", (room_id,)).fetchone()
+    teacher = conn.execute("SELECT name FROM teachers WHERE id = ?", (teacher_id,)).fetchone()
+    return f"{date_s} {time_s} {room[0] if room else ''} {teacher[0] if teacher else ''}"
+
+
 def reschedule_lesson(conn, session, lesson_id, lesson_date=None, start_time=None, room_id=None,
-                      teacher_id=None, now=None):
+                      teacher_id=None, now=None, reason=None):
+    """調整課堂（日期、時段、教室、老師）。必須填寫調課原因，寫進課堂備註、稽核紀錄與月報摘要。"""
     now = begin(conn, session, "schedule", now)
+    reason = need(reason, "請填寫調課原因")
     les = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (lesson_id,), "找不到課堂")
     if les["status"] != "scheduled":
         raise ValidationError(f"課堂狀態為「{STATUS_LABELS[les['status']]}」，不能調整")
@@ -215,10 +239,18 @@ def reschedule_lesson(conn, session, lesson_id, lesson_date=None, start_time=Non
             reasons.append(f"新日期超過該筆繳費的到期日 {until.isoformat()}")
         if reasons:
             raise ConflictError(reasons)
-        conn.execute("UPDATE lessons SET lesson_date = ?, start_time = ?, room_id = ?, teacher_id = ? WHERE id = ?",
-                     (new["lesson_date"], new["start_time"], new["room_id"], new["teacher_id"], lesson_id))
+        if all(new[k] == les[k] for k in new):
+            raise ValidationError("日期、時段、教室、老師都沒有改變")
+        conn.execute("UPDATE lessons SET lesson_date = ?, start_time = ?, room_id = ?, teacher_id = ?, "
+                     "status_note = ? WHERE id = ?",
+                     (new["lesson_date"], new["start_time"], new["room_id"], new["teacher_id"],
+                      f"調課（原 {les['lesson_date'][5:]} {les['start_time']}）：{reason}", lesson_id))
         audit.log(conn, session.user_id, "lesson.reschedule", "lesson", lesson_id,
-                  before={k: les[k] for k in new}, after=new, now=now)
+                  before={k: les[k] for k in new}, after=dict(new, reason=reason),
+                  summary=f"調課：{_who(conn, lesson_id)} "
+                          f"{_place(conn, les['lesson_date'], les['start_time'], les['room_id'], les['teacher_id'])}"
+                          f" → {_place(conn, new['lesson_date'], new['start_time'], new['room_id'], new['teacher_id'])}"
+                          f"（原因：{reason}）", now=now)
         _notify_both(conn, lesson_id, "課堂異動", now)
 
 
@@ -232,7 +264,9 @@ def cancel_lesson(conn, session, lesson_id, reason, now=None):
         raise ValidationError("已有人簽到的課堂不能取消")
     with transaction(conn):
         conn.execute("UPDATE lessons SET status = 'cancelled', status_note = ? WHERE id = ?", (reason, lesson_id))
-        audit.log(conn, session.user_id, "lesson.cancel", "lesson", lesson_id, after={"reason": reason}, now=now)
+        audit.log(conn, session.user_id, "lesson.cancel", "lesson", lesson_id, after={"reason": reason},
+                  summary=f"取消課堂：{_who(conn, lesson_id)} {les['lesson_date']} {les['start_time']}（原因：{reason}）",
+                  now=now)
         _notify_both(conn, lesson_id, "課堂取消", now)
 
 
