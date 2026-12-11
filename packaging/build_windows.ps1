@@ -25,7 +25,7 @@ Step "建立打包用虛擬環境 .venv-build"
 $Py = Join-Path $Root ".venv-build\Scripts\python.exe"
 & $Py -m pip install --upgrade pip --quiet; Check "更新 pip"
 # 只裝 PySide6-Essentials（不需要 WebEngine 等大型模組），安裝檔較小
-& $Py -m pip install --quiet "PySide6-Essentials>=6.7" "cryptography>=42" "pyinstaller>=6.10"; Check "安裝套件"
+& $Py -m pip install --quiet "PySide6-Essentials>=6.7" "cryptography>=42" "pyinstaller>=6.10" "pefile>=2023.2"; Check "安裝套件"
 
 if (-not $SkipTests) {
     Step "執行自動測試"
@@ -41,6 +41,20 @@ foreach ($bad in "dist\SCS\_internal\tools", "dist\SCS\_internal\code\tools", "d
     if (Test-Path $bad) { throw "打包結果含有 $bad（授權工具／測試），停止" }
 }
 if (-not (Test-Path "dist\SCS\_internal\code\scs\updater.py")) { throw "打包結果缺少程式碼資料夾 _internal\code" }
+
+Step "檢查依賴：每個 DLL 都要在安裝檔裡，或是乾淨的 Windows 本來就有（Visual C++ 執行階段一定要內附）"
+& $Py tools\check_bundle.py dist\SCS; Check "依賴檢查"
+
+Step "用打包好的 SCS.exe 跑自我檢查（字型、DPAPI、登錄檔、PDF 加密、備份加密、HTTPS）"
+$Report = Join-Path $env:TEMP "scs-selfcheck.json"
+if (Test-Path $Report) { Remove-Item $Report }
+$proc = Start-Process -FilePath "dist\SCS\SCS.exe" -ArgumentList @("--selfcheck", "`"$Report`"") -Wait -PassThru
+if (Test-Path $Report) {
+    $r = Get-Content $Report -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($c in $r.results) { Write-Host ("  " + $(if ($c.ok) { "✔" } else { "✘" }) + " " + $c.check + "：" + $c.detail) }
+    foreach ($c in ($r.results | Where-Object { -not $_.ok })) { Write-Host $c.trace }
+} else { Write-Host "沒有產生自我檢查報告" }
+if ($proc.ExitCode -ne 0) { throw "打包後的 SCS.exe 自我檢查失敗（exit $($proc.ExitCode)）" }
 
 Step "準備繁體中文安裝畫面（Inno Setup 內建優先，沒有才下載）"
 $Isl = "packaging\ChineseTraditional.isl"

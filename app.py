@@ -83,7 +83,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=str(DEFAULT_DB))
     ap.add_argument("--simulate", action="store_true", help="產生並開啟模擬資料")
+    ap.add_argument("--selfcheck", metavar="報告.json", help="執行環境自我檢查（不碰正式資料庫），結果寫成 JSON")
     args, qt_args = ap.parse_known_args()
+    if args.selfcheck:
+        from ui import selfcheck
+        return selfcheck.run(args.selfcheck)
     real_db = Path(args.db)
     if args.simulate:
         args.db = str(real_db.parent / "simulation.db")
