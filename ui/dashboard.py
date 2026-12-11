@@ -155,6 +155,9 @@ class Dashboard(QWidget):
         st = guard.status(self.conn, now)
         lab = QLabel("授權有效" if st.license.ok else st.license.message)   # 不顯示授權到期倒數
         lab.setWordWrap(True)
+        if st.license.ended:
+            import scs
+            lab.setStyleSheet(f"color:{scs.RED};font-weight:bold;")
         v.addWidget(lab)
         from scs import license as lic
         if st.license.state in (lic.MISSING, lic.INVALID, lic.WRONG_MACHINE):

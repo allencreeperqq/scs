@@ -101,9 +101,11 @@ def ask_reason(parent, title, message, detail=None, default="", placeholder="請
     return box.text().strip() if d.exec() == QDialog.Accepted and box.text().strip() else None
 
 
-def notice(parent, title, message, detail=None):
-    """藍色通知視窗，只有一個「確定」按鈕（例如：開發者已經停止更新維護該系統）。"""
-    d = _LevelDialog(parent, 1, title, message, detail)
+def notice(parent, title, message, detail=None, red=False):
+    """通知視窗，只有一個「確定」按鈕。red=True：紅色標題＋紅字（例如：開發者已經停止更新維護該系統）。"""
+    if red:
+        message = f"<span style='color:{LEVEL_COLORS['error']};font-weight:bold;'>{message}</span>"
+    d = _LevelDialog(parent, "error" if red else 1, title, message, detail)
     d.buttons.setStandardButtons(QDialogButtonBox.Ok)
     d.buttons.button(QDialogButtonBox.Ok).setText("確定")
     d.finish()

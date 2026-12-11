@@ -35,7 +35,8 @@ def can_install(widget, conn, session):
         return False
     st = guard.status(conn).license
     if st.ended:
-        alerts.error(widget, lic.ENDED_NOTICE + "，不能再安裝程式更新（本軟體仍可正常使用）。", "無法更新")
+        alerts.error(widget, f"<span style='color:#c0392b;font-weight:bold;'>{lic.ENDED_NOTICE}</span>"
+                             "，不能再安裝程式更新（本軟體仍可正常使用）。", "無法更新")
         return False
     if not st.ok:
         alerts.error(widget, f"{st.message}。\n需要有效的授權才能安裝程式更新。", "無法更新")

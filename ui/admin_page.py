@@ -181,8 +181,12 @@ class AdminPage(QWidget):
 
     # ----- 授權 -----
     def license_tab(self):
+        import scs
         w = QWidget()
         v = QVBoxLayout(w)
+        dev = QLabel(f"{scs.APP_NAME}　" + scs.developer_html())
+        dev.setOpenExternalLinks(True)
+        v.addWidget(dev)
         self.lic_label = QLabel()
         self.lic_label.setWordWrap(True)
         v.addWidget(self.lic_label)
@@ -435,7 +439,10 @@ class AdminPage(QWidget):
     def load_license(self):
         st = guard.status(self.conn)
         p = st.license.payload or {}
-        self.lic_label.setText(f"<b>{st.license.message}</b><br/>客戶：{p.get('customer', '—')}　"
+        import scs
+        msg = (f"<span style='color:{scs.RED}'>{st.license.message}</span>" if st.license.ended
+               else st.license.message)
+        self.lic_label.setText(f"<b>{msg}</b><br/>客戶：{p.get('customer', '—')}　"
                                f"授權編號：{p.get('license_id', '—')}　到期日：{st.license.expiry_text}")
         from scs import rescue
         ri = rescue.info(self.conn)

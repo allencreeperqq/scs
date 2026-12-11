@@ -233,7 +233,7 @@ class MainWindow(QMainWindow):
         from scs import license as lic
         from ui import alerts
         alerts.notice(self, lic.ENDED_NOTICE, lic.ENDED_MESSAGE + "。",
-                      "按「確定」後可以繼續使用全部功能與全部資料，只是不再提供程式更新與維護。")
+                      "按「確定」後可以繼續使用全部功能與全部資料，只是不再提供程式更新與維護。", red=True)
 
     # ----- 定時檢查 -----
     def tick(self):
