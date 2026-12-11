@@ -43,10 +43,10 @@ CRL_CLOCK_SLACK = timedelta(days=1)  # 撤銷清單時間比本機晚超過 1 �
 
 MESSAGES = {
     VALID: "授權有效",
-    MISSING: "尚未匯入授權，系統為唯讀模式",
+    MISSING: "尚未取得授權，系統為唯讀模式：請把本機機器碼傳給開發者，開發者發布授權後幾分鐘內會自動啟用",
     INVALID: "授權檔簽章不符或已損毀，系統為唯讀模式",
     EXPIRED: "開發者已經停止更新維護該系統（維護期限已到），本軟體仍可正常使用，但不再提供程式更新",
-    WRONG_MACHINE: "授權不屬於這台電腦，系統為唯讀模式",
+    WRONG_MACHINE: "授權不屬於這台電腦，系統為唯讀模式：請把本機機器碼傳給開發者重新發布授權",
     CLOCK_ROLLBACK: ("偵測到電腦時間被調回，系統為唯讀模式。請先把電腦時間校正為正確時間；"
                      "校正後仍未恢復，請管理員以上到「首頁 → 系統狀態」按「電腦時間已校正，解除鎖定」"),
     REVOKED: "開發者已經停止更新維護該系統，本軟體仍可正常使用，但不再提供程式更新",
@@ -129,6 +129,18 @@ def _raw_machine_id():
         except OSError:
             continue
     return platform.node()
+
+
+def machine_hash(mid):
+    """雲端授權用：機器碼的雜湊（公開的授權清單裡不放機器碼本身）。
+
+    寫成 "h:<雜湊>"：舊版程式（v1.0.0 以前）會把它當成「另一台電腦的機器碼」而拒絕，不會誤當成不綁電腦的授權。
+    """
+    return "h:" + hashlib.sha256(("scs-mh:" + mid).encode()).hexdigest()[:32]
+
+
+def machine_matches(machine, mine):
+    return machine == "*" or machine == mine or machine == machine_hash(mine)
 
 
 def machine_id():
@@ -231,7 +243,7 @@ def check(conn, now=None, public_key_b64=None, this_machine=None, url=None):   #
         return LicenseStatus(REVOKED, payload)
     machine = payload.get("machine", "*")
     mine = this_machine or machine_id()
-    if machine != "*" and (machine != mine or _raw_machine_id() == "unknown" and this_machine is None):
+    if machine != "*" and (not machine_matches(machine, mine) or _raw_machine_id() == "unknown" and this_machine is None):
         return LicenseStatus(WRONG_MACHINE, payload)
     if payload.get("expires_on") and now.date() > clock.parse_date(payload["expires_on"]):
         return LicenseStatus(EXPIRED, payload)
@@ -245,7 +257,7 @@ def import_license(conn, session, blob, now=None, public_key_b64=None, this_mach
     if payload is None:
         raise ValidationError("這不是有效的授權檔（簽章不符或檔案種類錯誤），無法匯入")
     machine = payload.get("machine", "*")
-    if machine != "*" and machine != (this_machine or machine_id()):
+    if not machine_matches(machine, this_machine or machine_id()):
         raise ValidationError("這份授權是發給另一台電腦的，請把本機機器碼提供給開發端重新簽發")
     # 契約第四條第五項：被標示停止更新維護的授權檔仍是有效的授權檔，可以匯入（例如重灌後）
     with transaction(conn):
@@ -345,6 +357,55 @@ def apply_revocation_list(conn, blob, now=None, public_key_b64=None, source="fil
                   summary="開發者已經停止更新維護該系統（本軟體仍可正常使用）" if newly_revoked else None,
                   now=now)
     return True, "維護狀態清單已更新"
+
+
+# ---------- 雲端授權清單（v1.0.1） ----------
+#
+# 開發者在授權工具簽發時選「發布到 GitHub」：授權（不含門市名稱、機器碼只放雜湊）放進和維護狀態清單同一個
+# GitHub Pages 儲存庫的 licenses.txt。門市程式下載整份清單、在本機找出屬於自己的那一份並自動啟用：
+# 下載時不送出機器碼或任何資料（契約第三條）。
+#   licenses.txt payload：{"type": "license_bundle", "issued_at", "licenses": [授權檔, ...]}
+
+BUNDLE_TYPE = "license_bundle"
+BUNDLE_NAME = "licenses.txt"
+
+
+def license_bundle_url():
+    url = revocation_url()
+    return url.rsplit("/", 1)[0] + "/" + BUNDLE_NAME if url else ""
+
+
+def apply_license_bundle(conn, blob, now=None, public_key_b64=None, this_machine=None):
+    """套用下載到的授權清單：有屬於這台電腦、而且比目前更新的授權就自動啟用。回傳 (是否有變動, 說明)。"""
+    now = now or clock.now()
+    set_setting(conn, "lic_bundle_last_attempt", clock.ts(now))
+    bundle = parse_and_verify(blob, public_key_b64, BUNDLE_TYPE)
+    if bundle is None:
+        set_setting(conn, "lic_bundle_last_error", "授權清單簽章不符")
+        return False, "授權清單簽章不符，已忽略"
+    set_setting(conn, "lic_bundle_last_error", "")
+    mine = this_machine or machine_id()
+    best = None
+    for b in bundle.get("licenses", [])[:5000]:
+        p = parse_and_verify(b, public_key_b64)
+        if p and p.get("machine", "*") != "*" and machine_matches(p["machine"], mine):
+            if best is None or str(p.get("issued_at", "")) > str(best[1].get("issued_at", "")):
+                best = (b, p)
+    if best is None:
+        return False, "授權清單裡還沒有這台電腦的授權"
+    cur = parse_and_verify(get_setting(conn, "license_blob"), public_key_b64)
+    state = check(conn, now, public_key_b64, this_machine).state
+    if cur and state in USABLE_STATES and (cur.get("license_id") == best[1].get("license_id")
+                                           or str(cur.get("issued_at", "")) >= str(best[1].get("issued_at", ""))):
+        return False, "授權沒有變動"
+    p = best[1]
+    with transaction(conn):
+        set_setting(conn, "license_blob", best[0].strip())
+        set_setting(conn, "license_imported_at", clock.ts(now))
+        audit.log(conn, None, "license.cloud_import", after=p,
+                  summary=f"自動取得開發者在 GitHub 發布的授權（授權編號 {p.get('license_id')}，"
+                          f"維護到期日：{p.get('expires_on') or '不限期'}）", now=now)
+    return True, "已自動取得開發者發布的授權"
 
 
 def revocation_status(conn):

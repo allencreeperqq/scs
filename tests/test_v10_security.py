@@ -296,3 +296,83 @@ class TestSmallFixes(Base):                                           # S7–S10
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCloudLicense(Base):                                         # v1.0.1：雲端授權
+    def setUp(self):
+        super().setUp()
+        from tools.license_tool import Registry
+        self.tmp = tempfile.TemporaryDirectory()
+        self.reg = Registry(Path(self.tmp.name) / "r.json")
+        self.conn.execute("DELETE FROM settings WHERE key = 'license_blob'")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        super().tearDown()
+
+    def issue(self, machine, issued=None):
+        from tools.license_tool import issue_license, mark_cloud
+        _, p = issue_license(self.key, self.reg, "某某音樂教室", None, machine, now=issued or T0)
+        return mark_cloud(self.key, self.reg, p["license_id"])
+
+    def bundle(self):
+        from tools.license_tool import build_bundle
+        return build_bundle(self.key, self.reg, now=T0)[0]
+
+    def test_auto_import_for_this_machine_only(self):
+        me = "abcd1234abcd1234"
+        self.issue("ffff0000ffff0000")                                  # 別家店
+        b = self.bundle()
+        self.assertIn("沒有這台電腦", lic.apply_license_bundle(self.conn, b, now=T0, this_machine=me)[1])
+        self.assertEqual(lic.check(self.conn, T0, this_machine=me).state, lic.MISSING)
+        e = self.issue(me)
+        b = self.bundle()
+        self.assertNotIn(me, b)                                          # 公開清單沒有機器碼本身
+        self.assertNotIn("某某音樂教室".encode().hex(), b)
+        import base64 as b64
+        for part in json.loads(b64.urlsafe_b64decode(b.split(".")[0] + "==="))["licenses"]:
+            self.assertNotIn("某某", b64.urlsafe_b64decode(part.split(".")[0] + "===").decode())
+        changed, msg = lic.apply_license_bundle(self.conn, b, now=T0, this_machine=me)
+        self.assertTrue(changed, msg)
+        st = lic.check(self.conn, T0, this_machine=me)
+        self.assertTrue(st.ok)
+        self.assertEqual(st.payload["license_id"], e["license_id"])
+        self.assertFalse(lic.apply_license_bundle(self.conn, b, now=T0, this_machine=me)[0])     # 不重複
+        self.assertTrue(any("自動取得開發者在 GitHub 發布的授權" in (r[0] or "")
+                            for r in self.conn.execute("SELECT summary FROM audit_logs")))
+        self.assertEqual(lic.check(self.conn, T0, this_machine="0000111122223333").state, lic.WRONG_MACHINE)
+
+    def test_reissued_newer_license_replaces_old(self):
+        me = "abcd1234abcd1234"
+        self.issue(me)
+        lic.apply_license_bundle(self.conn, self.bundle(), now=T0, this_machine=me)
+        e2 = self.issue(me, issued=T0 + timedelta(days=3))
+        self.assertTrue(lic.apply_license_bundle(self.conn, self.bundle(), now=T0, this_machine=me)[0])
+        self.assertEqual(lic.check(self.conn, T0, this_machine=me).payload["license_id"], e2["license_id"])
+
+    def test_forged_bundle_and_unbound_rejected(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from tools.license_tool import sign
+        self.issue("abcd1234abcd1234")
+        forged = sign(Ed25519PrivateKey.generate(), {"type": "license_bundle", "licenses": []})
+        self.assertIn("簽章不符", lic.apply_license_bundle(self.conn, forged, now=T0)[1])
+        from tools.license_tool import issue_license, mark_cloud
+        _, p = issue_license(self.key, self.reg, "x", None, "*", now=T0)
+        with self.assertRaises(SystemExit):
+            mark_cloud(self.key, self.reg, p["license_id"])
+
+    def test_cloud_license_safe_on_old_versions(self):
+        """v1.0.0 以前的程式不認得 "h:" 雜湊：會當成別台電腦而拒絕，不會變成不綁電腦的授權。"""
+        e = self.issue("abcd1234abcd1234")
+        p = lic.parse_and_verify(e["cloud_blob"])
+        self.assertTrue(p["machine"].startswith("h:"))
+        old_check = p["machine"] != "*" and p["machine"] != "abcd1234abcd1234"
+        self.assertTrue(old_check)
+        lic.import_license(self.conn, self.admin, e["cloud_blob"], now=T0, this_machine="abcd1234abcd1234")
+        with self.assertRaises(ValidationError):
+            lic.import_license(self.conn, self.admin, e["cloud_blob"], now=T0, this_machine="9999888877776666")
+
+    def test_bundle_url_next_to_revocation_list(self):
+        self.assertEqual(lic.license_bundle_url(), "")                   # 測試時沒有設網址
+        with mock.patch("scs.license.revocation_url", return_value="https://x.github.io/dreamon-license/revocation.txt"):
+            self.assertEqual(lic.license_bundle_url(), "https://x.github.io/dreamon-license/licenses.txt")

@@ -95,7 +95,7 @@ class MainWindow(QMainWindow):
         self.daily_backup()
         self.export_history()
         self.fetcher = RevocationFetcher(conn, self)
-        self.fetcher.updated.connect(lambda changed, _msg: changed and self.switch(self.stack.currentIndex()))
+        self.fetcher.updated.connect(self.on_license_fetched)
         self.fetcher.start()
         from ui.update_checker import UpdateChecker
         self.updates = UpdateChecker(conn, self)
@@ -105,6 +105,14 @@ class MainWindow(QMainWindow):
 
     def get_session(self):
         return self.session
+
+    def on_license_fetched(self, changed, msg):
+        if not changed:
+            return
+        self.switch(self.stack.currentIndex())
+        if "已自動取得" in msg:
+            from ui import alerts
+            alerts.notice(self, "授權已啟用", "已自動取得開發者發布的授權，所有功能都可以使用了。")
 
     def security_check(self):
         """開程式時：稽核紀錄是否被截尾或刪改、程式碼是否被換回舊版（審查 S5、S6）。回傳警示文字。"""

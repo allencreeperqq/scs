@@ -157,6 +157,10 @@ class Dashboard(QWidget):
         lab.setWordWrap(True)
         v.addWidget(lab)
         from scs import license as lic
+        if st.license.state in (lic.MISSING, lic.INVALID, lic.WRONG_MACHINE):
+            from ui.machine_code import MachineCodeRow
+            v.addWidget(QLabel("本機機器碼（傳給開發者即可，不必傳檔案）："))
+            v.addWidget(MachineCodeRow(self))
         if st.license.state == lic.CLOCK_ROLLBACK and s.can("unlock"):
             b = QPushButton("電腦時間已校正，解除鎖定")
             b.setProperty("kind", "primary")

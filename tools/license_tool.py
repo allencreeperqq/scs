@@ -133,26 +133,68 @@ def set_revoked(registry, license_id, revoked, reason=None, now=None):
 PAGES_DIR = DEFAULT_HOME / "pages"     # GitHub Pages 儲存庫（dreamon-license）的本機副本
 
 
-def push_crl_to_pages(blob, pages_dir=PAGES_DIR):
-    """把撤銷清單寫進 GitHub Pages 儲存庫並推送；回傳 (成功與否, 訊息)。"""
+def push_to_pages(files, message, pages_dir=PAGES_DIR):
+    """把 {檔名: 內容} 寫進 GitHub Pages 儲存庫並推送；回傳 (成功與否, 訊息)。"""
     import subprocess
     pages = Path(pages_dir).expanduser()
     if not (pages / ".git").exists():
         return False, f"找不到 GitHub Pages 儲存庫：{pages}"
-    (pages / "revocation.txt").write_text(blob + "\n", encoding="utf-8")
 
     def git(*args):
         return subprocess.run(["git", "-C", str(pages), *args], capture_output=True, text=True)
-    git("add", "revocation.txt")
+    git("pull", "-q", "--rebase", "origin", "main")
+    for name, text in files.items():
+        (pages / name).write_text(text + "\n", encoding="utf-8")
+        git("add", name)
     if git("diff", "--cached", "--quiet").returncode == 0:
-        return True, "撤銷清單沒有變動"
-    r = git("commit", "-m", "更新撤銷清單")
+        return True, "內容沒有變動"
+    r = git("commit", "-m", message)
     if r.returncode != 0:
         return False, r.stderr.strip() or r.stdout.strip()
     r = git("push", "-q", "origin", "main")
     if r.returncode != 0:
         return False, r.stderr.strip()
-    return True, "已推送到 GitHub Pages（約 1～2 分鐘後生效）"
+    return True, "已推送到 GitHub Pages（約 1～10 分鐘後生效）"
+
+
+def push_crl_to_pages(blob, pages_dir=PAGES_DIR):
+    """把撤銷清單（維護狀態清單）寫進 GitHub Pages 儲存庫並推送。"""
+    return push_to_pages({"revocation.txt": blob}, "更新維護狀態清單", pages_dir)
+
+
+# ---------- 雲端授權（v1.0.1）：發布到 GitHub Pages，門市自動取得，不必傳授權檔 ----------
+
+def cloud_payload(entry):
+    """公開清單用的授權：不含門市名稱、機器碼只放雜湊（scs.license.machine_hash）。"""
+    from scs.license import machine_hash
+    if entry.get("machine", "*") == "*":
+        raise SystemExit("不綁機器碼的授權不能發布到 GitHub（公開清單裡任何人都拿得到）")
+    return {"type": "license", "license_id": entry["license_id"], "customer": "",
+            "machine": machine_hash(entry["machine"]), "issued_at": entry["issued_at"],
+            "expires_on": entry["expires_on"], "features": entry.get("features", ["all"])}
+
+
+def mark_cloud(key, registry, license_id):
+    """把這份授權加進雲端清單（簽一份公開用的授權存進登記簿）。"""
+    entry = registry.find(license_id)
+    entry["cloud_blob"] = sign(key, cloud_payload(entry))
+    registry.save()
+    return entry
+
+
+def build_bundle(key, registry, now=None):
+    blobs = [l["cloud_blob"] for l in registry.licenses if l.get("cloud_blob")]
+    payload = {"type": "license_bundle", "issued_at": (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S"),
+               "licenses": blobs}
+    return sign(key, payload), payload
+
+
+def publish_cloud(key, registry, pages_dir=PAGES_DIR):
+    """把雲端授權清單與維護狀態清單一起推送到 GitHub Pages。回傳 (成功與否, 訊息)。"""
+    bundle, payload = build_bundle(key, registry)
+    crl, _ = build_crl(key, registry)
+    ok, msg = push_to_pages({"licenses.txt": bundle, "revocation.txt": crl}, "更新授權清單與維護狀態清單", pages_dir)
+    return ok, f"{msg}（雲端授權 {len(payload['licenses'])} 份）"
 
 
 def build_crl(key, registry, now=None):
@@ -194,8 +236,13 @@ def cmd_issue(a):
     key_path, reg_path = paths(a)
     expires = a.expires or ((date.today() + timedelta(days=round(a.months * 30.4))).isoformat() if a.months
                             else None)
-    blob, payload = issue_license(load_key(key_path), Registry(reg_path), a.customer, expires, a.machine)
+    key, reg = load_key(key_path), Registry(reg_path)
+    blob, payload = issue_license(key, reg, a.customer, expires, a.machine)
     Path(a.out).write_text(blob + "\n", encoding="utf-8")
+    if getattr(a, "publish", False):
+        mark_cloud(key, reg, payload["license_id"])
+        ok, msg = publish_cloud(key, reg)
+        print(("✔ 已發布到 GitHub，門市連網後幾分鐘內自動啟用：" if ok else "✘ 發布失敗：") + msg)
     print(f"已簽發 {payload['license_id']}：{payload['customer']}，到期日 {expires or '不限期（直到撤銷）'}，"
           f"機器 {payload['machine']}\n授權檔：{a.out}（交給門市，在「系統管理 → 授權」匯入）")
 
@@ -230,6 +277,15 @@ def cmd_publish_crl(a):
         print(("✔ " if ok else "✘ ") + msg)
     else:
         print(f"請上傳到：{url or '（尚未設定網址，請先執行 set-url）'}（或加上 --push 直接發布）")
+
+
+def cmd_publish_license(a):
+    key_path, reg_path = paths(a)
+    key, reg = load_key(key_path), Registry(reg_path)
+    if a.license_id:
+        mark_cloud(key, reg, a.license_id)
+    ok, msg = publish_cloud(key, reg)
+    print(("✔ " if ok else "✘ ") + msg)
 
 
 def cmd_reset_root(a):
@@ -273,6 +329,10 @@ def main():
     c.add_argument("--out", default="revocation.txt")
     c.add_argument("--push", action="store_true", help="同時寫入 ~/.scs/pages 並推送到 GitHub Pages")
     c.set_defaults(f=cmd_publish_crl)
+    i.add_argument("--publish", action="store_true", help="同時發布到 GitHub（門市自動取得，不必傳檔案）")
+    pl = sub.add_parser("publish-license", help="把已簽發的授權發布到 GitHub（門市自動取得）")
+    pl.add_argument("license_id", nargs="?", help="不填 = 只重新推送目前的清單")
+    pl.set_defaults(f=cmd_publish_license)
     rr = sub.add_parser("reset-root", help="產生最高管理員密碼重設檔")
     rr.add_argument("--machine", required=True, help="門市機器碼")
     rr.add_argument("--hours", type=int, default=72, help="有效時數（預設 72）")

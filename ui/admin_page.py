@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLay
                                QPushButton,
                                QTabWidget, QVBoxLayout, QWidget)
 
+from scs.db import get_setting
 from scs import audit, auth, guard, license as lic
 from scs.services import admin, lessons, people
 from ui import alerts
@@ -185,16 +186,15 @@ class AdminPage(QWidget):
         self.lic_label = QLabel()
         self.lic_label.setWordWrap(True)
         v.addWidget(self.lic_label)
-        mid = QLineEdit(lic.machine_id())
-        mid.setReadOnly(True)
-        v.addWidget(QLabel("本機機器碼（提供給開發端以簽發綁定本機的授權）："))
-        v.addWidget(mid)
+        v.addWidget(QLabel("本機機器碼：把它傳給開發者，開發者在授權工具發布後，連上網路幾分鐘內就會自動啟用授權"
+                           "（不必傳授權檔）："))
+        from ui.machine_code import MachineCodeRow
+        v.addWidget(MachineCodeRow(self))
         row = QHBoxLayout()
-        b = QPushButton("匯入授權檔…")
-        b.setProperty("kind", "primary")
+        b = QPushButton("匯入授權檔（離線）…")
         b.clicked.connect(self.import_license)
         row.addWidget(b)
-        c = QPushButton("立即檢查維護狀態")
+        c = QPushButton("立即檢查授權與維護狀態")
         c.clicked.connect(self.check_crl)
         row.addWidget(c)
         d = QPushButton("匯入維護狀態清單檔（離線）…")
@@ -444,7 +444,8 @@ class AdminPage(QWidget):
         self.crl_label.setText(
             f"維護狀態清單網址：{r['url'] or '（未設定，不做線上檢查）'}<br/>"
             f"目前清單時間：{r['list_issued_at'] or '—'}　最後成功下載：{r['last_success'] or '—'}"
-            + (f"<br/>最後一次失敗：{r['last_error']}（{r['last_attempt']}）" if r["last_error"] else ""))
+            + (f"<br/>最後一次失敗：{r['last_error']}（{r['last_attempt']}）" if r["last_error"] else "")
+            + f"<br/>雲端授權清單最後檢查：{get_setting(self.conn, 'lic_bundle_last_attempt') or '—'}")
 
     def regenerate_rescue(self):
         from scs import rescue

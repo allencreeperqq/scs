@@ -17,13 +17,13 @@ else:
 
 from PySide6.QtCore import QDate, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QColor, QDesktopServices, QFont  # noqa: E402
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QDateEdit, QDialog,  # noqa: E402
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QDateEdit, QDialog,  # noqa: E402
                                QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QPushButton, QRadioButton, QSpinBox, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from tools.license_tool import (DEFAULT_HOME, Registry, build_crl, issue_license, load_key, public_b64,  # noqa: E402
-                                issue_root_reset, push_crl_to_pages, set_revoked)
+                                issue_root_reset, mark_cloud, publish_cloud, push_crl_to_pages, set_revoked)
 
 HOME = DEFAULT_HOME
 KEY_PATH, REG_PATH = HOME / "developer_private.key", HOME / "registry.json"
@@ -92,9 +92,12 @@ class IssueDialog(QDialog):
         box.addLayout(h2)
         form.addRow("期限", box)
         lay.addLayout(form)
+        self.cloud = QCheckBox("發布到 GitHub：門市連上網路後幾分鐘內自動啟用（不必傳授權檔）")
+        self.cloud.setChecked(True)
+        lay.addWidget(self.cloud)
         row = QHBoxLayout()
         row.addStretch()
-        c, ok = QPushButton("取消"), QPushButton("簽發並存檔")
+        c, ok = QPushButton("取消"), QPushButton("簽發")
         c.clicked.connect(self.reject)
         ok.clicked.connect(self.accept)
         c.setAutoDefault(False)
@@ -122,7 +125,7 @@ class LicenseWindow(QMainWindow):
         self.head.setWordWrap(True)
         lay.addWidget(self.head)
         bar = QHBoxLayout()
-        for text, fn in (("＋ 簽發新授權", self.issue), ("停止更新維護（選取的授權）", self.revoke), ("恢復更新維護", self.unrevoke),
+        for text, fn in (("＋ 簽發新授權", self.issue), ("發布選取的授權到 GitHub", self.publish_selected), ("停止更新維護（選取的授權）", self.revoke), ("恢復更新維護", self.unrevoke),
                          ("發布維護狀態清單到 GitHub Pages", self.publish), ("產生最高管理員重設檔", self.root_reset), ("檢查授權檔…", self.inspect), ("開啟授權檔資料夾", self.open_dir),
                          ("重新整理", self.refresh)):
             b = QPushButton(text)
@@ -177,7 +180,7 @@ class LicenseWindow(QMainWindow):
             st, color = status_of(l, today)
             vals = [st, l["license_id"], l["customer"], "任何電腦" if l["machine"] == "*" else l["machine"],
                     l.get("issued_at") or "", valid_until_text(l, today), l.get("reason") or "",
-                    "不限期" if not l["expires_on"] else "有期限"]
+                    ("不限期" if not l["expires_on"] else "有期限") + ("・雲端" if l.get("cloud_blob") else "")]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(str(v))
                 if j == 0:
@@ -214,17 +217,41 @@ class LicenseWindow(QMainWindow):
         if machine != "*" and (len(machine) != 16 or any(c not in "0123456789abcdef" for c in machine.lower())):
             QMessageBox.warning(self, "機器碼不正確", "機器碼應為 16 碼（0-9、a-f），請從門市「系統管理 → 授權」複製")
             return
-        blob, payload = issue_license(key, Registry(REG_PATH), customer, d.expires_on(), machine.lower())
+        reg = Registry(REG_PATH)
+        blob, payload = issue_license(key, reg, customer, d.expires_on(), machine.lower())
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         default = OUT_DIR / f"{customer}_{payload['license_id']}.txt"
-        path, _ = QFileDialog.getSaveFileName(self, "儲存授權檔", str(default), "授權檔 (*.txt)")
-        if path:
-            Path(path).write_text(blob + "\n", encoding="utf-8")
-        QMessageBox.information(self, "已簽發", f"授權編號：{payload['license_id']}\n客戶：{customer}\n"
-                                              f"有效到：{payload['expires_on'] or '不限期（直到撤銷）'}\n"
-                                              f"機器：{'任何電腦' if machine == '*' else machine}\n\n"
-                                              + (f"已存到：{path}\n請交給門市，在「系統管理 → 授權」匯入。" if path else
-                                                 "（沒有存檔；登記簿已記錄這份授權）"))
+        Path(default).write_text(blob + "\n", encoding="utf-8")       # 一律留一份檔案（離線門市可用）
+        head = (f"授權編號：{payload['license_id']}\n客戶：{customer}\n"
+                f"維護到期：{payload['expires_on'] or '不限期（直到停止更新維護）'}\n"
+                f"機器：{'任何電腦' if machine == '*' else machine}\n\n")
+        if d.cloud.isChecked() and machine != "*":
+            mark_cloud(key, reg, payload["license_id"])
+            ok, msg = publish_cloud(key, reg)
+            (QMessageBox.information if ok else QMessageBox.warning)(
+                self, "已簽發", head + (f"✔ 已發布到 GitHub：{msg}\n門市連上網路後幾分鐘內會自動啟用，不必傳檔案。"
+                                       if ok else f"✘ 發布到 GitHub 失敗：{msg}\n可以稍後按「發布選取的授權到 GitHub」，"
+                                                  "或把授權檔交給門市匯入。")
+                + f"\n\n授權檔（離線用）：{default}")
+        else:
+            QMessageBox.information(self, "已簽發", head + (
+                "不綁機器碼的授權不能發布到 GitHub。\n" if d.cloud.isChecked() else "")
+                + f"授權檔：{default}\n請交給門市，在「系統管理 → 授權 → 匯入授權檔」匯入。")
+        self.refresh()
+
+    def publish_selected(self):
+        l = self.selected()
+        key = self.key()
+        if not l or key is None:
+            return
+        if l["machine"] == "*":
+            QMessageBox.warning(self, "不能發布", "不綁機器碼的授權不能發布到 GitHub（公開清單裡任何人都拿得到）")
+            return
+        reg = Registry(REG_PATH)
+        mark_cloud(key, reg, l["license_id"])
+        ok, msg = publish_cloud(key, reg)
+        (QMessageBox.information if ok else QMessageBox.warning)(
+            self, "發布到 GitHub", (f"✔ {msg}\n{l['customer']} 的電腦連上網路後幾分鐘內會自動啟用。" if ok else f"✘ {msg}"))
         self.refresh()
 
     def revoke(self):

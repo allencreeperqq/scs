@@ -123,8 +123,11 @@ class TestNetworkIsolation(unittest.TestCase):
     def test_network_urls_only_come_from_fixed_constants(self):          # 審查 S3：網址不能由使用者輸入組成
         import scs.update_feed as uf
         crl = (ROOT / "ui" / "crl_fetcher.py").read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r"QUrl\(([^)]*)\)", crl), ["self.url"])
+        self.assertEqual(re.findall(r"QUrl\(([^)]*)\)", crl), ["url"])                 # 只在 _request() 裡
         self.assertIn("self.url = lic.revocation_url()", crl)
+        self.assertIn("self.bundle_url = lic.license_bundle_url()", crl)
+        self.assertEqual(re.findall(r"(?<!def )_request\(([^)]+)\)", crl), ["url"])
+        self.assertIn('urls = {"crl": self.url, "bundle": self.bundle_url}', crl)
         upd = (ROOT / "ui" / "update_checker.py").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"QUrl\(([^)]*)\)", upd), ["url"])               # 只在 _request() 裡
         self.assertEqual(sorted(re.findall(r"(?<!def )_request\(([^,]+),", upd)), ['feed["package"]["url"]', "self.url"])
