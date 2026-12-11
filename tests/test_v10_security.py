@@ -205,6 +205,25 @@ class TestAuditAnchorAndVersionFloor(Base):                           # S5、S6
         self.c.execute("UPDATE audit_logs SET summary = 'x' WHERE id = (SELECT MAX(id) FROM audit_logs)")
         self.assertIsNotNone(audit.verify_chain(self.c, last=3))
 
+    @unittest.skipUnless(sys.platform == "win32", "只在 Windows 測登錄檔")
+    def test_windows_registry_store(self):
+        orig = (anchor.STORE_FILE, anchor.REG_PATH)
+        anchor.STORE_FILE, anchor.REG_PATH = None, r"Software\DreamON\AnchorsTest"
+        try:
+            anchor.save(self.c)
+            self.assertEqual(anchor.saved(self.c)["count"], anchor.current(self.c)["count"])
+            anchor.clear_version_floor()
+            anchor.check_version("2.0.0", "bundled")
+            self.assertIn("比這台電腦曾經使用過的 2.0.0 舊", anchor.check_version("1.0.0", "bundled"))
+        finally:
+            anchor.clear_version_floor()
+            import winreg
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, anchor.REG_PATH)
+            except OSError:
+                pass
+            anchor.STORE_FILE, anchor.REG_PATH = orig
+
     def test_memory_db_has_no_anchor(self):
         anchor.save(self.conn)
         self.assertIsNone(anchor.saved(self.conn))
