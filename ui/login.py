@@ -122,7 +122,7 @@ class SetupAdminDialog(QDialog):
 
     def __init__(self, conn, parent=None):
         super().__init__(parent)
-        self.conn = conn
+        self.conn, self.user_id = conn, None
         self.setWindowTitle("首次設定 — 建立最高管理員")
         self.setMinimumWidth(420)
         lay = QVBoxLayout(self)
@@ -151,8 +151,8 @@ class SetupAdminDialog(QDialog):
             self.msg.setText("兩次密碼不一致")
             return
         try:
-            auth.create_admin(self.conn, self.user.text(), self.name.text().strip() or self.user.text(),
-                              self.pw.text())
+            self.user_id = auth.create_admin(self.conn, self.user.text(),
+                                             self.name.text().strip() or self.user.text(), self.pw.text())
         except SCSError as e:
             self.msg.setText(str(e))
             return

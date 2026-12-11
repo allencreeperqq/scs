@@ -25,25 +25,11 @@ class TestClockAndOffline(Base):
         self.conn.execute("DELETE FROM settings WHERE key = 'clock_last_seen'")
         self.assertEqual(lic.check(self.conn, datetime(2026, 12, 5, 9, 0)).state, lic.CLOCK_ROLLBACK)
 
-    def test_offline_limit(self):                                             # 審查 #4
+    def test_offline_never_locks(self):                                       # v0.8 取消離線天數限制
         url = "https://example.invalid/revocation.txt"
-        st = lic.check(self.conn, T0 + timedelta(days=10), url=url)
-        self.assertTrue(st.ok)
-        self.assertEqual(st.offline_days_left, 4)
-        self.assertIsNone(st.offline_warning())
-        self.assertIsNotNone(lic.check(self.conn, T0 + timedelta(days=12), url=url).offline_warning())
-        self.assertEqual(lic.check(self.conn, T0 + timedelta(days=15), url=url).state, lic.OFFLINE)
-        self.assertTrue(lic.check(self.conn, T0 + timedelta(days=15), url="").ok)       # 沒設網址不限制
-        # 舊的撤銷清單檔不能延長；網路下載才從現在起算
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        reg = Registry(Path(tmp.name) / "r.json")
-        old = build_crl(self.key, reg, now=T0)[0]
-        lic.apply_revocation_list(self.conn, old, now=T0 + timedelta(days=15), source="file")
-        self.assertEqual(lic.check(self.conn, T0 + timedelta(days=15), url=url).state, lic.OFFLINE)
-        fresh = build_crl(self.key, reg, now=T0 + timedelta(days=15, minutes=1))[0]
-        lic.apply_revocation_list(self.conn, fresh, now=T0 + timedelta(days=15, minutes=2), source="download")
-        self.assertTrue(lic.check(self.conn, T0 + timedelta(days=15, minutes=3), url=url).ok)
+        for days in (10, 15, 300):          # 測試授權 2027-12-31 到期，取到期前
+            st = lic.check(self.conn, T0 + timedelta(days=days), url=url)
+            self.assertTrue(st.ok, days)
 
 
 class TestLogin(Base):

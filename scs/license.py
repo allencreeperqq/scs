@@ -8,10 +8,12 @@
 撤銷清單 payload（開發端放在固定網址，門市程式每天「只下載」一次，不上傳任何資料）：
   {"type": "revocation_list", "issued_at": "YYYY-MM-DD HH:MM:SS", "revoked": [license_id, ...]}
 
-授權預設「不限期」：只有開發端主動撤銷（發布撤銷清單）後，門市下載到清單才會失效。
-也可簽發有到期日的授權（例如試用期）。
+授權預設「不限期」：開發端主動撤銷（把授權編號放進撤銷清單，也就是「從 GitHub 下架授權」）後，
+門市下載到清單就會變成「停止更新維護」。也可簽發有到期日的授權，到期後同樣是「停止更新維護」。
 
-授權無效／過期／被撤銷／系統時間倒退 → 唯讀模式（仍可登入、檢視、匯出報表）。
+・停止更新維護（被撤銷／到期）：開啟程式時提醒一次，按確定後「所有功能照常使用」，只是不能再更新程式
+・沒有授權／授權檔無效／不是這台電腦的授權／系統時間被調回 → 唯讀模式（仍可登入、檢視、匯出報表）
+・連不上網路不會影響使用（v0.8 起取消「超過 14 天沒連網就唯讀」）
 """
 import base64
 import hashlib
@@ -19,7 +21,7 @@ import json
 import platform
 import sys
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -35,9 +37,6 @@ from .license_key import PUBLIC_KEY_B64
 VALID, MISSING, INVALID, EXPIRED, WRONG_MACHINE, CLOCK_ROLLBACK, REVOKED, OFFLINE = (
     "valid", "missing", "invalid", "expired", "wrong_machine", "clock_rollback", "revoked", "offline_too_long")
 
-DEFAULT_MAX_OFFLINE_DAYS = 14      # 設了撤銷清單網址時：超過 14 天沒確認過撤銷清單 → 唯讀（授權檔可用 max_offline_days 指定，0 = 不限制）
-OFFLINE_WARN_DAYS = 3              # 剩 3 天時開始提醒
-
 EXPIRY_WARNING_DAYS = 30           # 到期前 30 天開始提醒
 CRL_CLOCK_SLACK = timedelta(days=1)  # 撤銷清單時間比本機晚超過 1 天 → 視為本機時間被調回
 
@@ -45,23 +44,37 @@ MESSAGES = {
     VALID: "授權有效",
     MISSING: "尚未匯入授權，系統為唯讀模式",
     INVALID: "授權檔簽章不符或已損毀，系統為唯讀模式",
-    EXPIRED: "授權已到期，系統為唯讀模式，請聯絡開發端",
+    EXPIRED: "該軟體已經停止更新維護（授權期限已到），所有功能仍可繼續使用，但不再提供程式更新",
     WRONG_MACHINE: "授權不屬於這台電腦，系統為唯讀模式",
     CLOCK_ROLLBACK: "偵測到系統時間被調回，系統為唯讀模式",
-    REVOKED: "開發端已停止此授權，系統為唯讀模式，請聯絡開發端",
-    OFFLINE: "太久沒有連上網路確認授權，系統為唯讀模式。請確認網路後到「系統管理 → 授權 → 立即檢查撤銷清單」",
+    REVOKED: "該軟體已經停止更新維護（開發端已停止授權），所有功能仍可繼續使用，但不再提供程式更新",
+    OFFLINE: "（已停用）",
 }
+ENDED_STATES = (REVOKED, EXPIRED)                 # 停止更新維護：仍可使用全部功能
+USABLE_STATES = (VALID,) + ENDED_STATES
+ENDED_NOTICE = "該軟體已經停止更新維護"
+ENDED_FOOTER = "該軟體之開發人員已經停止授權更新"
 
 
 @dataclass(frozen=True)
 class LicenseStatus:
     state: str
     payload: dict | None = None
-    offline_days_left: int | None = None     # 距離「太久沒確認授權」還有幾天；None = 不限制
 
     @property
     def ok(self):
+        """授權有效而且還在維護期內（可以更新程式）。"""
         return self.state == VALID
+
+    @property
+    def usable(self):
+        """可以正常使用（寫入資料）：授權有效，或已停止更新維護。"""
+        return self.state in USABLE_STATES
+
+    @property
+    def ended(self):
+        """開發端已停止授權（撤銷或到期）：仍可使用全部功能，但不再更新。"""
+        return self.state in ENDED_STATES
 
     @property
     def expiry_text(self):
@@ -88,14 +101,8 @@ class LicenseStatus:
     def warning(self, today):
         """到期前提醒文字；不需提醒回傳 None。"""
         if self.expiring_soon(today):
-            return f"授權將於 {self.payload['expires_on']} 到期（剩 {self.days_left(today)} 天），請聯絡開發端續約"
-        return None
-
-    def offline_warning(self):
-        """快要超過離線天數時的提醒。"""
-        if self.ok and self.offline_days_left is not None and self.offline_days_left <= OFFLINE_WARN_DAYS:
-            return (f"已經有一段時間沒有連上網路確認授權，{self.offline_days_left} 天後系統會變成唯讀。"
-                    "請確認電腦有連上網路，或到「系統管理 → 授權 → 立即檢查撤銷清單」")
+            return (f"授權將於 {self.payload['expires_on']} 到期（剩 {self.days_left(today)} 天）。"
+                    "到期後仍可使用，但不再提供程式更新；要續約請聯絡開發端")
         return None
 
 
@@ -166,7 +173,7 @@ def _latest_seen(conn):
     return max(cands) if cands else None
 
 
-def check(conn, now=None, public_key_b64=None, this_machine=None, url=None):
+def check(conn, now=None, public_key_b64=None, this_machine=None, url=None):   # url：舊參數，已不使用
     now = now or clock.now()
     last_seen = _latest_seen(conn)
     if last_seen and now < last_seen - timedelta(minutes=CLOCK_ROLLBACK_TOLERANCE_MINUTES):
@@ -187,29 +194,7 @@ def check(conn, now=None, public_key_b64=None, this_machine=None, url=None):
         return LicenseStatus(WRONG_MACHINE, payload)
     if payload.get("expires_on") and now.date() > clock.parse_date(payload["expires_on"]):
         return LicenseStatus(EXPIRED, payload)
-    left = _offline_days_left(conn, payload, now, revocation_url() if url is None else url)
-    if left is not None and left < 0:
-        return LicenseStatus(OFFLINE, payload, left)
-    return LicenseStatus(VALID, payload, left)
-
-
-def _offline_days_left(conn, payload, now, url):
-    """有設撤銷清單網址時，距離「太久沒確認授權」還剩幾天（負數 = 已超過）；不限制回傳 None。
-
-    起算點取最晚的：最後一次成功下載撤銷清單、匯入撤銷清單檔（以清單上的簽發時間計）、匯入授權檔、授權簽發日。
-    """
-    if not url:
-        return None
-    limit = int(payload.get("max_offline_days", DEFAULT_MAX_OFFLINE_DAYS) or 0)
-    if limit <= 0:
-        return None
-    anchors = [get_setting(conn, k) for k in ("crl_fresh_at", "license_imported_at")]
-    anchors = [clock.parse_ts(a) for a in anchors if a]
-    if payload.get("issued_at"):
-        anchors.append(datetime.combine(clock.parse_date(payload["issued_at"]), time.min))
-    if not anchors:
-        return limit
-    return limit - (now - max(anchors)).days
+    return LicenseStatus(VALID, payload)
 
 
 def import_license(conn, session, blob, now=None, public_key_b64=None, this_machine=None):
@@ -258,6 +243,8 @@ def reset_root_password(conn, blob, new_password, now=None, public_key_b64=None,
         set_setting(conn, "used_reset_nonces", json.dumps(used + [p["nonce"]]))
         audit.log(conn, None, "user.root_reset", "user", row["id"], after={"nonce": p["nonce"]},
                   summary=f"使用開發端重設檔重設最高管理員（{row['display_name']}）的密碼", now=now)
+    from .auth import _root_password_known
+    _root_password_known(conn, new_password, row["id"], now)
 
 
 # ---------- 撤銷清單 ----------
@@ -276,8 +263,7 @@ def record_fetch_failure(conn, error, now=None):
 def apply_revocation_list(conn, blob, now=None, public_key_b64=None, source="file"):
     """套用撤銷清單。只接受開發端簽章、且比目前保存的更新的版本（防止換回舊清單）。
 
-    source="download"：從網路下載（離線天數從現在重新起算）；"file"：手動匯入檔案（以清單上的簽發時間起算，
-    所以拿舊清單來匯入不能延長離線期限）。回傳 (是否更新, 說明)。
+    source="download"：從網路下載；"file"：手動匯入檔案。回傳 (是否更新, 說明)。
     """
     now = now or clock.now()
     set_setting(conn, "crl_last_attempt", clock.ts(now))
@@ -313,7 +299,8 @@ def apply_revocation_list(conn, blob, now=None, public_key_b64=None, source="fil
         set_setting(conn, "crl_blob", blob.strip())
         audit.log(conn, None, "license.crl_update", after={"issued_at": crl["issued_at"],
                                                            "count": len(crl.get("revoked", []))},
-                  summary="開發端已撤銷本系統授權，系統進入唯讀模式" if newly_revoked else None, now=now)
+                  summary="開發端已停止授權：本軟體停止更新維護（所有功能仍可繼續使用）" if newly_revoked else None,
+                  now=now)
     return True, "撤銷清單已更新"
 
 

@@ -7,10 +7,10 @@ import unittest
 from datetime import datetime
 
 from scs import audit, auth, db, pdfcrypt
-from scs.errors import AuthError, PermissionDenied, ValidationError
+from scs.errors import ValidationError
 from scs.reports import data, render
-from scs.services import lessons, payments, people, report_lock, review
-from tests.helpers import ADMIN_PW, STAFF_PW, T0, Base
+from scs.services import lessons, payments, people, review
+from tests.helpers import T0, Base
 
 try:
     from PySide6.QtWidgets import QApplication
@@ -23,45 +23,6 @@ MANAGER_PW = "manager-pass-1"
 def _qt():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     return QApplication.instance() or QApplication([])
-
-
-def _set_pw_direct(conn, pw):
-    import json
-    db.set_setting(conn, report_lock.KEY, json.dumps([{"at": "2026-12-01 10:00:00", "by": "測試",
-                                                       "pw": report_lock._obf(pw)}]))
-
-
-class TestReportPassword(Base):
-    def setUp(self):
-        super().setUp()
-        auth.create_user(self.conn, self.admin, "mgr", "王經理", MANAGER_PW, role="manager", now=T0)
-        self.mgr = auth.login(self.conn, "mgr", MANAGER_PW, now=T0)
-
-    def test_only_manager_or_root_can_set_and_needs_login_password(self):
-        with self.assertRaises(PermissionDenied):
-            report_lock.set_password(self.conn, self.staff, "report-123", STAFF_PW, now=T0)
-        with self.assertRaises(AuthError):
-            report_lock.set_password(self.conn, self.mgr, "report-123", "wrong", now=T0)
-        with self.assertRaises(ValidationError):
-            report_lock.set_password(self.conn, self.mgr, "abc", MANAGER_PW, now=T0)
-        self.assertFalse(report_lock.is_set(self.conn))
-        report_lock.set_password(self.conn, self.mgr, "report-123", MANAGER_PW, now=T0)
-        self.assertEqual(report_lock.current(self.conn), "report-123")
-        self.assertEqual(report_lock.info(self.conn)["set_by"], "王經理")
-        report_lock.set_password(self.conn, self.admin, "report-456", ADMIN_PW, now=T0)
-        self.assertEqual(report_lock.current(self.conn), "report-456")
-        with self.assertRaises(ValidationError):
-            report_lock.set_password(self.conn, self.admin, "report-456", ADMIN_PW, now=T0)    # 和目前相同
-        # 歷次密碼都找得到（舊報表要用舊密碼開）
-        rows = report_lock.reveal(self.conn, self.mgr, MANAGER_PW, now=T0)
-        self.assertEqual([r[2] for r in rows], ["report-456", "report-123"])
-        with self.assertRaises(PermissionDenied):
-            report_lock.reveal(self.conn, self.staff, STAFF_PW, now=T0)
-        # 密碼不會出現在資料庫明文、稽核紀錄
-        dump = "\n".join(self.conn.iterdump())
-        self.assertNotIn("report-123", dump)
-        self.assertNotIn("report-456", dump)
-        self.assertIn("設定報表 PDF 密碼", [e["summary"] for e in audit.monthly_summary(self.conn, 2026, 12)])
 
 
 @unittest.skipIf(QApplication is None, "未安裝 PySide6")
@@ -121,9 +82,9 @@ class TestPdfEncryption(Base):
         from ui import history
         with tempfile.TemporaryDirectory() as d:
             conn = db.connect(os.path.join(d, "scs.db"))
-            self.assertEqual(history.export_due(conn, datetime(2027, 1, 2, 9, 0)), [])   # 沒密碼：先不匯出
+            self.assertEqual(history.export_due(conn, datetime(2027, 1, 2, 9, 0)), [])   # 沒有金鑰：先不匯出
             self.assertIsNone(db.get_setting(conn, "history_last_month"))
-            _set_pw_direct(conn, "hist-pass-1")
+            auth.create_admin(conn, "boss", "老闆", "hist-pass-1", now=datetime(2027, 1, 2, 8, 0))   # v0.8：報表密碼＝最高管理員密碼
             paths = history.export_due(conn, datetime(2027, 1, 2, 9, 0))
             self.assertEqual([p.name for p in paths], ["2026年12月_總表.pdf"])
             raw = paths[0].read_bytes()
@@ -190,10 +151,14 @@ class TestDragReschedule(Base):
         alerts.ask_reason = fake_reason
         notify_dialog.NotifyDialog.exec = lambda self_: 0
         self.reply = "家長要求改時間"
+        from unittest import mock         # 固定「今天」：不然過了 12/3 之後，未核對的日期會讓職員變唯讀
+        self._clock = mock.patch("scs.clock.now", return_value=datetime(2026, 12, 2, 10, 0))
+        self._clock.start()
 
     def tearDown(self):
         from ui import alerts, notify_dialog
         alerts.ask_reason, notify_dialog.NotifyDialog.exec, alerts.error, alerts.info = self._orig
+        self._clock.stop()
         super().tearDown()
 
     def page(self, mode, anchor):

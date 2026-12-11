@@ -199,10 +199,19 @@ class TestDailyReview(Base):
 
 
 class TestLicense(Base):
-    def test_expired_license_is_read_only_but_readable(self):
+    def test_expired_license_means_maintenance_ended_but_fully_usable(self):     # v0.8
+        import scs.license as lic
         later = datetime(2028, 1, 1, 10, 0)
+        st = lic.check(self.conn, later)
+        self.assertEqual(st.state, lic.EXPIRED)
+        self.assertTrue(st.ended and st.usable and not st.ok)
+        people.create_student(self.conn, self.staff, "新生", now=later)        # 仍可新增
+        self.assertTrue(people.search_students(self.conn, "新生"))
+
+    def test_missing_license_is_read_only_but_readable(self):
+        self.conn.execute("DELETE FROM settings WHERE key = 'license_blob'")
         with self.assertRaises(ReadOnlyError):
-            people.create_student(self.conn, self.staff, "新生", now=later)
+            people.create_student(self.conn, self.staff, "新生", now=T0)
         self.assertTrue(people.search_students(self.conn, "王"))   # 仍可讀
 
     def test_tampered_or_foreign_license(self):

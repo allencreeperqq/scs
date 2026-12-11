@@ -140,8 +140,8 @@ class LicenseWindow(QMainWindow):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setVisible(False)
         lay.addWidget(self.table)
-        note = QLabel("撤銷後要按「產生撤銷清單」並把檔案上傳到撤銷清單網址，門市下載到新清單才會失效。"
-                      "「有效到」= 門市在不被撤銷的情況下可以使用到哪一天。")
+        note = QLabel("撤銷＝從 GitHub 下架授權：撤銷後要發布撤銷清單，門市下載到後會顯示「該軟體已經停止更新維護」，"
+                      "仍可使用全部功能，但不能再更新程式（v0.8 起）。「有效到」= 可以取得更新到哪一天。")
         note.setWordWrap(True)
         note.setStyleSheet("color:#667;")
         lay.addWidget(note)
@@ -236,7 +236,7 @@ class LicenseWindow(QMainWindow):
         reason, ok = QInputDialog.getText(self, "撤銷授權", f"撤銷 {l['license_id']}（{l['customer']}）的原因：")
         if not ok:
             return
-        if QMessageBox.question(self, "確認撤銷", f"確定撤銷 {l['customer']} 的授權？\n撤銷後記得產生撤銷清單並上傳。"
+        if QMessageBox.question(self, "確認撤銷", f"確定撤銷 {l['customer']} 的授權？\n門市會停止更新維護（仍可使用全部功能）。撤銷後記得發布撤銷清單。"
                                 ) != QMessageBox.Yes:
             return
         set_revoked(Registry(REG_PATH), l["license_id"], True, reason)

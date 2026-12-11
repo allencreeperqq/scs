@@ -1,7 +1,8 @@
 """系統是否可寫入的判定（唯讀模式）。
 
 唯讀原因有兩種：
-1. 授權無效／過期／時間倒退 → 所有人唯讀（僅最高管理員可匯入授權）
+1. 沒有授權／授權無效／不是這台電腦／時間倒退 → 所有人唯讀（僅最高管理員可匯入授權）
+   （授權被開發端撤銷或到期＝停止更新維護，仍可正常使用，不算唯讀）
 2. 有日期在當天沒完成 21:00 核對 → 職員唯讀，管理員以上能處理並解除
 """
 from dataclasses import dataclass, field
@@ -16,13 +17,13 @@ class SystemStatus:
     overdue_days: list = field(default_factory=list)
 
     def read_only_for(self, session):
-        if not self.license.ok:
+        if not self.license.usable:
             return True
         return bool(self.overdue_days) and not (session and session.can("unlock"))
 
     def reasons(self):
         out = []
-        if not self.license.ok:
+        if not self.license.usable:
             out.append(self.license.message)
         if self.overdue_days:
             out.append("以下日期未在當天完成 21:00 核對，需由管理員以上處理後才能恢復："

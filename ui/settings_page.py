@@ -1,7 +1,15 @@
-"""設定頁：調整整體顯示（字體、日曆、顏色）與操作（自動登出、核對提醒）。管理員以上可修改。"""
-from PySide6.QtGui import QColor
+"""設定頁：調整整體顯示（字體、日曆、顏色）與操作（自動登出、核對提醒）。管理員以上可修改。
+
+最下面：程式更新（自動連上 GitHub 檢查，任何帳號都可以下載安裝、匯入更新包或回復）、關於（版本、授權使用契約）；
+開發端停止授權後，頁面最下方會註明「該軟體之開發人員已經停止授權更新」。
+"""
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from scs.services import prefs as P
 from ui import alerts
@@ -73,7 +81,13 @@ class SettingsPage(QWidget):
         row.addWidget(self.reset_btn)
         row.addWidget(self.save_btn)
         outer.addLayout(row)
+        self.ended_label = QLabel()
+        self.ended_label.setStyleSheet("color:#c0392b;font-weight:bold;padding:6px 0;")
+        self.ended_label.setWordWrap(True)
+        outer.addWidget(self.ended_label)
         self.build()
+        self.build_update()
+        self.refresh()
 
     def group(self, title):
         g = QGroupBox(title)
@@ -142,7 +156,6 @@ class SettingsPage(QWidget):
         cb.setEnabled(self.editable)
         self.fields["review_popup"] = cb
         f.addRow(cb)
-        self.form_lay.addStretch()
 
         self.save_btn.setEnabled(self.editable)
         self.reset_btn.setEnabled(self.editable)
@@ -184,5 +197,186 @@ class SettingsPage(QWidget):
             if alerts.run(self, P.reset_prefs, self.conn, self.get_session(), success="已還原預設值")[0]:
                 self.apply()
 
+    # ----- 程式更新、關於 -----
+    def build_update(self):
+        import scs
+        g = QGroupBox("程式更新")
+        v = QVBoxLayout(g)
+        self.up_label = QLabel()
+        self.up_label.setWordWrap(True)
+        v.addWidget(self.up_label)
+        row = QHBoxLayout()
+        self.up_check = QPushButton("立即檢查更新")
+        self.up_check.clicked.connect(self.check_update)
+        self.up_install = QPushButton("下載並安裝更新")
+        self.up_install.setProperty("kind", "primary")
+        self.up_install.clicked.connect(self.download_update)
+        self.up_setup = QPushButton("前往下載完整安裝檔")
+        self.up_setup.clicked.connect(self.open_installer_page)
+        self.up_file = QPushButton("匯入更新包檔案…")
+        self.up_file.setToolTip("沒有網路時：把 DreamON-Update-版本.scsupd 帶到這台電腦再匯入")
+        self.up_file.clicked.connect(self.import_update_file)
+        self.up_back = QPushButton("回復到安裝時的版本")
+        self.up_back.setToolTip("更新後不穩定時使用：移除所有更新包，資料庫不受影響")
+        self.up_back.clicked.connect(self.rollback_update)
+        for b in (self.up_check, self.up_install, self.up_setup, self.up_file, self.up_back):
+            row.addWidget(b)
+        row.addStretch()
+        v.addLayout(row)
+        self.up_bar = QProgressBar()
+        self.up_bar.hide()
+        v.addWidget(self.up_bar)
+        note = QLabel("程式會自動連上 GitHub 檢查是否有新版本（只下載更新資訊，不會上傳任何資料）。"
+                      "更新包有開發端簽章，安裝前會先驗證並自動備份資料庫。任何帳號都可以更新或回復，"
+                      "每次都會記錄是誰操作的。")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        self.form_lay.addWidget(g)
+
+        g = QGroupBox("關於")
+        v = QVBoxLayout(g)
+        v.addWidget(QLabel(f"{scs.APP_NAME}　版本 {scs.__version__}"))
+        self.agree_label = QLabel()
+        v.addWidget(self.agree_label)
+        row = QHBoxLayout()
+        b = QPushButton("查看授權使用契約")
+        b.clicked.connect(self.show_agreement)
+        row.addWidget(b)
+        row.addStretch()
+        v.addLayout(row)
+        self.form_lay.addWidget(g)
+        self.form_lay.addStretch()
+        self.up_feed = None
+
+    def checker(self):
+        return getattr(self.window(), "updates", None)
+
     def refresh(self):
-        pass
+        import scs
+        from scs import agreement, guard, license as lic, update_feed, updater
+        st = guard.status(self.conn).license
+        self.ended_label.setText(lic.ENDED_FOOTER if st.ended else "")
+        self.ended_label.setVisible(st.ended)
+        rec = agreement.accepted(self.conn)
+        self.agree_label.setText(f"授權使用契約：{rec['by']} 於 {rec['at'][:16]} 同意（{rec['version']} 版）"
+                                 if rec else "授權使用契約：最高管理員尚未同意目前版本")
+        u = update_feed.status(self.conn, scs.__version__, updater.runtime_version(), st.ok)
+        self.up_feed = u["feed"]
+        s = self.get_session()
+        logged_in = s is not None
+        busy = self.checker() is not None and self.checker().dl is not None
+        lines = [f"目前版本：<b>{scs.__version__}</b>"]
+        if u["state"] == "ended":
+            lines.append(f"<span style='color:#c0392b'><b>{lic.ENDED_FOOTER}</b>，不再提供程式更新。</span>"
+                         if st.ended else f"<span style='color:#c0392b'>{st.message}，需要有效的授權才能更新。</span>")
+        elif u["state"] == "unknown":
+            lines.append("還沒有取得更新資訊" + (f"（{u['error']}）" if u["error"] else "，請確認網路後按「立即檢查更新」"))
+        else:
+            f = u["feed"]
+            lines.append(f"最新版本：<b>{f['version']}</b>（發布：{f['published_at'][:10]}）")
+            if u["state"] == "current":
+                lines.append("<span style='color:#1e8449'>已經是最新版本</span>")
+            elif u["state"] == "available":
+                lines.append("<span style='color:#d9822b'><b>有新版本可以更新</b></span>")
+            else:
+                lines.append("<span style='color:#d9822b'><b>新版本需要重新安裝完整安裝檔</b></span>"
+                             "（執行環境有更新，不能用更新包）。資料庫不會被刪除。")
+            if f.get("notes") and u["state"] != "current":
+                lines.append("更新內容：" + f["notes"].replace("\n", "<br/>"))
+        if u["checked_at"]:
+            lines.append(f"<span style='color:gray'>上次檢查：{u['checked_at'][:16]}</span>")
+        self.up_label.setText("<br/>".join(lines))
+        self.up_check.setEnabled(u["state"] != "ended" and not busy)
+        self.up_install.setVisible(u["state"] == "available")
+        self.up_install.setEnabled(logged_in and not busy)
+        self.up_file.setEnabled(logged_in and not busy and u["state"] != "ended")
+        self.up_back.setEnabled(logged_in and not busy)
+        self.up_setup.setVisible(u["state"] == "installer")
+
+    def check_update(self):
+        c = self.checker()
+        if c is None:
+            alerts.error(self, "更新檢查還沒準備好，請稍後再試")
+            return
+        c.checked.connect(self._checked_once)
+        if not c.check_now():
+            c.checked.disconnect(self._checked_once)
+            return
+        self.up_check.setEnabled(False)
+        self.up_check.setText("檢查中…")
+
+    def _checked_once(self, ok, msg):
+        c = self.checker()
+        c.checked.disconnect(self._checked_once)
+        self.up_check.setText("立即檢查更新")
+        self.refresh()
+        if ok:
+            alerts.info(self, "已檢查更新")
+        else:
+            alerts.error(self, msg, "檢查更新失敗")
+
+    def download_update(self):
+        from ui import update_install
+        c = self.checker()
+        if c is None or self.up_feed is None:
+            return
+        if not update_install.can_install(self, self.conn, self.get_session()):
+            return
+        dest = Path(tempfile.gettempdir()) / self.up_feed["package"]["name"]
+        c.progress.connect(self._progress)
+        c.downloaded.connect(self._downloaded)
+        if not c.download(self.up_feed, str(dest)):
+            return
+        self.up_bar.setRange(0, 0)
+        self.up_bar.show()
+        self.up_install.setEnabled(False)
+        self.up_install.setText("下載中…")
+
+    def _progress(self, got, total):
+        if total > 0:
+            self.up_bar.setRange(0, total)
+            self.up_bar.setValue(got)
+
+    def _downloaded(self, path, err):
+        from ui import update_install
+        c = self.checker()
+        c.progress.disconnect(self._progress)
+        c.downloaded.disconnect(self._downloaded)
+        self.up_bar.hide()
+        self.up_install.setText("下載並安裝更新")
+        if err:
+            alerts.error(self, err, "下載更新失敗")
+        else:
+            try:
+                update_install.install(self, self.conn, self.get_session(), path)
+            finally:
+                Path(path).unlink(missing_ok=True)
+        self.refresh()
+
+    def import_update_file(self):
+        from PySide6.QtWidgets import QFileDialog
+        from scs import updater
+        from ui import update_install
+        if not update_install.can_install(self, self.conn, self.get_session()):
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "選擇更新包", str(Path.home() / "Downloads"),
+                                              f"更新包 (*{updater.SUFFIX});;所有檔案 (*)")
+        if path:
+            update_install.install(self, self.conn, self.get_session(), path)
+            self.refresh()
+
+    def rollback_update(self):
+        from ui import update_install
+        update_install.rollback(self, self.conn, self.get_session())
+        self.refresh()
+
+    def open_installer_page(self):
+        from scs import update_feed
+        inst = (self.up_feed or {}).get("installer")
+        QDesktopServices.openUrl(QUrl(inst["url"] if inst else update_feed.RELEASES_PAGE))
+
+    def show_agreement(self):
+        from scs import agreement
+        from ui.agreement_dialog import AgreementDialog
+        AgreementDialog(self, read_only=True, accepted_by=agreement.accepted(self.conn)).exec()

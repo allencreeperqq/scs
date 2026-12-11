@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timedelta
 
 import scs.license as lic
-from scs import audit
+from scs import guard, audit
 from scs.db import get_setting
 from scs.errors import ReadOnlyError, ValidationError
 from scs.services import people
@@ -32,17 +32,20 @@ class TestRevocation(Base):
     def crl(self, when):
         return build_crl(self.key, self.reg, now=when)[0]
 
-    def test_revoked_license_becomes_read_only_and_is_logged(self):
+    def test_revoked_license_stops_maintenance_but_keeps_all_features(self):      # v0.8
         self.assertTrue(lic.check(self.conn, T0).ok)
         set_revoked(self.reg, self.lid, True, "合約終止")
         changed, _ = lic.apply_revocation_list(self.conn, self.crl(T0), now=T0)
         self.assertTrue(changed)
-        self.assertEqual(lic.check(self.conn, T0).state, lic.REVOKED)
-        with self.assertRaises(ReadOnlyError):
-            people.create_student(self.conn, self.staff, "新生", now=T0)
-        self.assertTrue(people.search_students(self.conn, "王"))   # 仍可讀
+        st = lic.check(self.conn, T0)
+        self.assertEqual(st.state, lic.REVOKED)
+        self.assertTrue(st.ended and st.usable and not st.ok)
+        self.assertIn("停止更新維護", st.message)
+        people.create_student(self.conn, self.staff, "新生", now=T0)        # 全部功能照常
+        self.assertFalse(guard.status(self.conn, T0).read_only_for(self.staff))
+        self.assertEqual(guard.status(self.conn, T0).reasons(), [])
         summ = [r["summary"] for r in audit.monthly_summary(self.conn, 2026, 12)]
-        self.assertIn("開發端已撤銷本系統授權，系統進入唯讀模式", summ)
+        self.assertIn("開發端已停止授權：本軟體停止更新維護（所有功能仍可繼續使用）", summ)
 
     def test_unrevoke_with_newer_list(self):
         set_revoked(self.reg, self.lid, True)
@@ -104,16 +107,17 @@ class TestRevocation(Base):
 class TestNetworkIsolation(unittest.TestCase):
     NET = re.compile(r"^\s*(import|from)\s+(socket|urllib|http|requests|ftplib|smtplib|PySide6\.QtNetwork)\b", re.M)
 
-    def test_only_the_revocation_fetcher_uses_network(self):
+    def test_only_the_revocation_fetcher_and_update_checker_use_network(self):
         files = list((ROOT / "scs").rglob("*.py")) + list((ROOT / "ui").rglob("*.py")) + [ROOT / "app.py"]
         hits = sorted(p.relative_to(ROOT).as_posix() for p in files if self.NET.search(p.read_text(encoding="utf-8")))
-        self.assertEqual(hits, ["ui/crl_fetcher.py"])
+        self.assertEqual(hits, ["ui/crl_fetcher.py", "ui/update_checker.py"])
 
     def test_fetcher_only_downloads(self):
-        src = (ROOT / "ui" / "crl_fetcher.py").read_text(encoding="utf-8")
-        for bad in (".post(", ".put(", "sendCustomRequest", ".deleteResource("):
-            self.assertNotIn(bad, src)
-        self.assertIn("self.nam.get(", src)
+        for name in ("crl_fetcher.py", "update_checker.py"):
+            src = (ROOT / "ui" / name).read_text(encoding="utf-8")
+            for bad in (".post(", ".put(", "sendCustomRequest", ".deleteResource("):
+                self.assertNotIn(bad, src)
+            self.assertIn("self.nam.get(", src)
 
 
 if __name__ == "__main__":

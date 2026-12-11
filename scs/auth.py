@@ -68,7 +68,9 @@ def create_admin(conn, username, display_name, password, now=None):
     """首次安裝時建立唯一的最高管理員。"""
     if has_admin(conn):
         raise ValidationError("最高管理員已存在，系統只允許一個最高管理員")
-    return _insert_user(conn, None, username, display_name, password, "admin", now)
+    uid = _insert_user(conn, None, username, display_name, password, "admin", now)
+    _root_password_known(conn, password, uid, now)
+    return uid
 
 
 def create_user(conn, session, username, display_name, password, role="staff", now=None):
@@ -161,6 +163,8 @@ def login(conn, username, password, now=None):
             raise_later = None
     if raise_later:
         raise raise_later
+    if row["role"] == "admin":
+        _root_password_known(conn, password, row["id"], now)
     return Session(row["id"], row["username"], row["display_name"], row["role"])
 
 
@@ -188,3 +192,11 @@ def change_password(conn, session, old_password, new_password, now=None):
     with transaction(conn):
         conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pw, session.user_id))
         audit.log(conn, session.user_id, "user.password_change", "user", session.user_id, now=now)
+    if session.role == "admin":
+        _root_password_known(conn, new_password, session.user_id, now)
+
+
+def _root_password_known(conn, password, user_id, now=None):
+    """最高管理員的密碼已知：報表 PDF 的加密金鑰跟著換成這個密碼（報表密碼＝最高管理員密碼）。"""
+    from .services import report_lock
+    report_lock.sync_root_password(conn, password, user_id, now)

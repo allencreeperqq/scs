@@ -40,6 +40,7 @@ class MainWindow(QMainWindow):
         self.conn, self.session, self.activity = conn, session, activity
         self.review_open = False
         self.review_snoozed_until = None
+        self.ended_notified = False
         import scs
         self.setWindowTitle(f"{scs.APP_NAME}  v{scs.__version__}")
         self.resize(1400, 860)
@@ -93,6 +94,10 @@ class MainWindow(QMainWindow):
         self.fetcher = RevocationFetcher(conn, self)
         self.fetcher.updated.connect(lambda changed, _msg: changed and self.switch(self.stack.currentIndex()))
         self.fetcher.start()
+        from ui.update_checker import UpdateChecker
+        self.updates = UpdateChecker(conn, self)
+        self.updates.checked.connect(self.on_update_checked)
+        self.updates.start()
         self.update_status()
 
     def get_session(self):
@@ -151,24 +156,42 @@ class MainWindow(QMainWindow):
     def update_badges(self):
         """左側選單「交接事項」顯示未完成件數。"""
         from scs.services import handover
+        import scs
+        from scs import update_feed, updater
         n = handover.open_count(self.conn)
+        st = guard.status(self.conn).license
+        new = update_feed.status(self.conn, scs.__version__, updater.runtime_version(), st.ok)["state"]
         for i, (name, _) in enumerate(self.pages):
             if name == "交接事項" and i < self.nav.count():
                 self.nav.item(i).setText(f"交接事項（{n}）" if n else "交接事項")
+            if name == "設定" and i < self.nav.count():
+                self.nav.item(i).setText("設定（有新版本）" if new in ("available", "installer") else "設定")
+
+    def on_update_checked(self, _ok, _msg):
+        self.update_badges()
+        page = self.pages[self.stack.currentIndex()][1] if self.pages else None
+        if isinstance(page, SettingsPage):
+            page.refresh()
 
     def update_status(self):
         self.update_badges()
         st = guard.status(self.conn)
         reasons = st.reasons()
-        offline = st.license.offline_warning()     # 授權到期倒數不顯示；但「太久沒連網確認授權」要提醒
-        self.banner.setVisible(bool(reasons or offline))
+        self.banner.setVisible(bool(reasons))
         if reasons:
             prefix = "🔒 唯讀模式：" if st.read_only_for(self.session) else "⚠ "
             self.banner.setText(prefix + "　".join(reasons))
             self.banner.setStyleSheet("")
-        elif offline:
-            self.banner.setText("⚠ " + offline)
-            self.banner.setStyleSheet("background:#d9822b;")
+        if st.license.ended and not self.ended_notified:
+            self.ended_notified = True
+            QTimer.singleShot(0, self.notify_ended)
+
+    def notify_ended(self):
+        """開發端停止授權（撤銷或到期）：每次開啟程式提醒一次，按確定後照常使用全部功能。"""
+        from scs import license as lic
+        from ui import alerts
+        alerts.notice(self, lic.ENDED_NOTICE, lic.ENDED_NOTICE + "。",
+                      "按「確定」後可以繼續使用全部功能，但開發端已不再提供程式更新與維護。")
 
     # ----- 定時檢查 -----
     def tick(self):
@@ -246,6 +269,10 @@ class MainWindow(QMainWindow):
         d.user.setText(self.session.username)
         d.pw.setFocus()
         if d.exec() != LoginDialog.Accepted:
+            self.close()
+            return
+        from ui.agreement_dialog import ensure_accepted
+        if not ensure_accepted(self.conn, d.session.user_id):
             self.close()
             return
         changed_user = d.session.user_id != self.session.user_id

@@ -17,7 +17,8 @@
   4. 停止某門市的授權（撤銷）→ 產生新的撤銷清單 → 上傳到上面的網址
        python tools/license_tool.py revoke <授權編號> --reason 合約終止
        python tools/license_tool.py publish-crl --out revocation.txt
-     門市程式每天下載一次，下載到新清單後該門市即進入唯讀模式。
+     門市程式每天下載一次，下載到新清單後開啟時會顯示「該軟體已經停止更新維護」，
+     按確定後仍可使用全部功能，但不能再更新程式（v0.8 起；之前的版本會變唯讀）。
   5. 恢復授權：unrevoke <授權編號>，再 publish-crl 上傳一次。
 """
 import argparse

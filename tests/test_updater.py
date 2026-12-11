@@ -186,13 +186,33 @@ class TestLicensePageUpdate(UpdaterBase):
         pkg = self.package("9.9.0")
         fake_db = self.tmp / "data" / "scs.db"
         fake_db.parent.mkdir(parents=True, exist_ok=True)
-        with mock.patch.object(sys, "scs_runtime", 1, create=True), \
-                mock.patch("scs.license_key.PUBLIC_KEY_B64", self.pub), \
-                mock.patch.object(AdminPage, "updates_home", staticmethod(lambda: self.data)), \
-                mock.patch("ui.history.db_path", lambda c: fake_db), \
-                mock.patch("ui.admin_page.QFileDialog.getOpenFileName", return_value=(str(pkg), "")), \
-                mock.patch("ui.alerts.confirm_important", return_value=True), \
-                mock.patch("ui.alerts.confirm", return_value=False):
+        from types import SimpleNamespace
+        import scs.license as lic
+
+        def lic_state(state):
+            return mock.patch("ui.update_install.guard.status",
+                              return_value=SimpleNamespace(license=lic.LicenseStatus(state)))
+        common = (mock.patch.object(sys, "scs_runtime", 1, create=True),
+                  mock.patch("scs.license_key.PUBLIC_KEY_B64", self.pub),
+                  mock.patch("ui.update_install.updates_home", lambda: self.data),
+                  mock.patch.object(AdminPage, "updates_home", staticmethod(lambda: self.data)),
+                  mock.patch("ui.history.db_path", lambda c: fake_db),
+                  mock.patch("ui.admin_page.QFileDialog.getOpenFileName", return_value=(str(pkg), "")),
+                  mock.patch("ui.alerts.confirm_important", return_value=True),
+                  mock.patch("ui.alerts.confirm", return_value=False))
+        from contextlib import ExitStack
+        with ExitStack() as stack:          # 停止授權後不能更新（v0.8）
+            for cm in common:
+                stack.enter_context(cm)
+            stack.enter_context(lic_state(lic.REVOKED))
+            err = stack.enter_context(mock.patch("ui.alerts.error"))
+            page.import_update()
+            self.assertIn("停止授權更新", str(err.call_args))
+        self.assertEqual(updater.installed_updates(self.data), [])
+        with ExitStack() as stack:
+            for cm in common:
+                stack.enter_context(cm)
+            stack.enter_context(lic_state(lic.VALID))
             page.import_update()
         self.assertEqual([v for v, _, _ in updater.installed_updates(self.data)], ["9.9.0"])
         backups = list((fake_db.parent / "backups").glob("*.db"))
