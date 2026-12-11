@@ -27,6 +27,8 @@ REQUIRED_PLUGINS = {
 
 def main(dist):
     import pefile
+    if hasattr(sys.stdout, "reconfigure"):          # Windows 主控台預設不是 UTF-8
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     dist = Path(dist)
     files = [p for p in dist.rglob("*") if p.is_file()]
     bundled = {p.name.lower() for p in files}
