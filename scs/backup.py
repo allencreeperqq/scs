@@ -1,7 +1,7 @@
 """資料庫備份與還原。
 
 ・每天第一次開程式（或程式開著跨日）自動備份到資料庫旁的 backups/daily/，保留最近 N 份（預設 30）
-・可設定「第二個備份位置」（隨身碟、外接硬碟、NAS），每次也複製一份過去
+・可設定「第二個備份位置」（隨身碟、外接硬碟、NAS），每次也複製一份過去——v1.0 起是加密檔（*.db.enc，見 backup_crypto）
 ・使用 SQLite 的 backup API：程式開著（WAL 模式）也能安全備份
 ・還原：先把目前的資料庫備份一份「還原前」，再把備份內容整份寫回（需最高管理員＋密碼，留下稽核紀錄）
 """
@@ -59,7 +59,9 @@ def make_backup(conn, dest_dir, prefix=PREFIX_MANUAL, now=None):
 
 def rotate(dest_dir, keep, prefix=PREFIX_DAILY):
     """只保留最近 keep 份（只動指定前綴的備份檔）。"""
-    files = sorted(Path(dest_dir).glob(f"*_{prefix}_*.db"), reverse=True)
+    d = Path(dest_dir)
+    files = sorted(list(d.glob(f"*_{prefix}_*.db")) + list(d.glob(f"*_{prefix}_*.db.enc")),
+                   key=lambda p: p.name, reverse=True)
     for f in files[keep:]:
         f.unlink(missing_ok=True)
     return len(files[keep:])
@@ -78,10 +80,15 @@ def run_daily(conn, keep=30, extra_dir="", now=None):
     rotate(daily_dir(conn), keep)
     extra_error = None
     if extra_dir:
+        from . import backup_crypto
         try:
             target = Path(extra_dir) / "DreamON備份"
             target.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target / path.name)
+            if backup_crypto.can_encrypt(conn):        # 隨身碟最容易遺失：放加密檔（審查 S4）
+                backup_crypto.encrypt_file(conn, path, target / (path.name + backup_crypto.SUFFIX))
+            else:
+                shutil.copy2(path, target / path.name)
+                extra_error = "第二個備份位置的備份還沒有加密：請最高管理員登入一次，之後的備份就會加密"
             rotate(target, keep)
         except OSError as e:
             extra_error = f"第二個備份位置無法寫入（{extra_dir}）：{e}"
@@ -108,6 +115,7 @@ def list_backups(conn, extra_dir=""):
         files += [p for p in root.rglob("*.db") if p.is_file()]
     if extra_dir and (Path(extra_dir) / "DreamON備份").exists():
         files += list((Path(extra_dir) / "DreamON備份").glob("*.db"))
+        files += list((Path(extra_dir) / "DreamON備份").glob("*.db.enc"))
     files = sorted(set(files), key=lambda p: p.stat().st_mtime, reverse=True)
     return [(p, p.stat().st_size) for p in files]
 

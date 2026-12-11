@@ -89,6 +89,9 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(30_000)
         payments.log_expired_payments(conn)
+        from scs.services import report_lock
+        report_lock.migrate_storage(conn)              # 舊的固定遮罩 → DPAPI（審查 S1、S2）
+        self.security_warnings = self.security_check()
         self.daily_backup()
         self.export_history()
         self.fetcher = RevocationFetcher(conn, self)
@@ -102,6 +105,33 @@ class MainWindow(QMainWindow):
 
     def get_session(self):
         return self.session
+
+    def security_check(self):
+        """開程式時：稽核紀錄是否被截尾或刪改、程式碼是否被換回舊版（審查 S5、S6）。回傳警示文字。"""
+        import scs
+        from scs import anchor, updater
+        out = []
+        try:
+            out += anchor.startup_check(self.conn)
+            msg = anchor.check_version(scs.__version__, updater.code_source())
+            if msg:
+                from scs.db import transaction
+                from scs import audit
+                with transaction(self.conn):
+                    audit.log(self.conn, None, "app.version_downgrade", after={"version": scs.__version__},
+                              summary="⚠ " + msg)
+                out.append(msg)
+        except Exception as e:          # noqa: BLE001 —— 檢查本身出錯不能讓程式開不起來
+            out.append(f"安全檢查無法完成：{e}")
+        return out
+
+    def closeEvent(self, ev):
+        from scs import anchor
+        try:
+            anchor.save(self.conn)
+        except Exception:               # noqa: BLE001
+            pass
+        super().closeEvent(ev)
 
     def build_pages(self):
         while self.stack.count():
@@ -177,8 +207,12 @@ class MainWindow(QMainWindow):
         self.update_badges()
         st = guard.status(self.conn)
         reasons = st.reasons()
-        self.banner.setVisible(bool(reasons))
-        if reasons:
+        warns = getattr(self, "security_warnings", [])
+        self.banner.setVisible(bool(reasons or warns))
+        if warns:
+            self.banner.setText("⚠ 安全警示：" + "　".join(warns) + ("　｜　" + "　".join(reasons) if reasons else ""))
+            self.banner.setStyleSheet("background:#c0392b;color:white;font-weight:bold;")
+        elif reasons:
             prefix = "🔒 唯讀模式：" if st.read_only_for(self.session) else "⚠ "
             self.banner.setText(prefix + "　".join(reasons))
             self.banner.setStyleSheet("")
@@ -201,6 +235,8 @@ class MainWindow(QMainWindow):
             self.lock(f"閒置超過 {idle} 分鐘，請重新登入。")
             return
         self.update_status()
+        from scs import anchor
+        anchor.save(self.conn)                          # 每 30 秒記下稽核錨點（只記已寫入的紀錄）
         payments.log_expired_payments(self.conn, now)
         self.daily_backup(now)
         self.export_history(now)
@@ -233,8 +269,8 @@ class MainWindow(QMainWindow):
             import traceback
             path = history.db_path(self.conn)
             if path:
-                with open(path.parent / "error.log", "a", encoding="utf-8") as f:
-                    f.write(f"===== 自動匯出總表失敗 {clock.ts(clock.now())}\n{traceback.format_exc()}\n")
+                from scs import errlog
+                errlog.write(path.parent / "error.log", "自動匯出總表失敗", traceback.format_exc())
             self.banner.setVisible(True)
             self.banner.setText(f"⚠ 自動匯出上個月總表失敗：{e}（詳見 error.log）")
 

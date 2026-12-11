@@ -122,6 +122,7 @@ def _raw_machine_id():
                 return winreg.QueryValueEx(k, "MachineGuid")[0]
         except OSError:
             pass
+        return "unknown"            # 讀不到 MachineGuid：不要退回電腦名稱（任何人都能改成一樣）
     for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
         try:
             return Path(p).read_text(encoding="ascii").strip()
@@ -229,7 +230,8 @@ def check(conn, now=None, public_key_b64=None, this_machine=None, url=None):   #
     if payload.get("license_id") and payload["license_id"] in _revoked_ids(conn, public_key_b64):
         return LicenseStatus(REVOKED, payload)
     machine = payload.get("machine", "*")
-    if machine != "*" and machine != (this_machine or machine_id()):
+    mine = this_machine or machine_id()
+    if machine != "*" and (machine != mine or _raw_machine_id() == "unknown" and this_machine is None):
         return LicenseStatus(WRONG_MACHINE, payload)
     if payload.get("expires_on") and now.date() > clock.parse_date(payload["expires_on"]):
         return LicenseStatus(EXPIRED, payload)
@@ -270,8 +272,11 @@ def reset_root_password(conn, blob, new_password, now=None, public_key_b64=None,
         raise ValidationError("這份重設檔不是發給這台電腦的，請把本機機器碼提供給開發端")
     if not p.get("expires_at") or now > clock.parse_ts(p["expires_at"]):
         raise ValidationError("這份重設檔已經過期，請向開發端重新申請")
+    nonce = p.get("nonce")
+    if not isinstance(nonce, str) or len(nonce) < 16:
+        raise ValidationError("這份重設檔格式不正確（缺少一次性編號），請向開發者重新申請")
     used = json.loads(get_setting(conn, "used_reset_nonces", "[]"))
-    if p.get("nonce") in used:
+    if nonce in used:
         raise ValidationError("這份重設檔已經用過了，每份只能用一次")
     row = conn.execute("SELECT id, display_name FROM users WHERE role = 'admin'").fetchone()
     if row is None:

@@ -6,7 +6,7 @@ from . import audit, clock
 from .config import LOCKOUT_MINUTES, MAX_LOGIN_FAILURES
 from .db import transaction
 from .errors import AuthError, PermissionDenied, ValidationError
-from .security import hash_password, verify_password
+from .security import burn_time, hash_password, needs_rehash, verify_password
 
 ADMIN_MAX_WAIT_SECONDS = 120      # 最高管理員輸錯太多次：最長只需等 2 分鐘
 
@@ -132,6 +132,7 @@ def login(conn, username, password, now=None):
     now = now or clock.now()
     row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     if row is None or not row["is_active"]:
+        burn_time(password)            # 回應時間和「帳號存在、密碼錯」一致
         # 不記錄輸入的原文（有人會把密碼誤打在帳號欄），只記錄遮蔽後的字串與長度
         masked = (username[:1] + "＊" * max(0, len(username) - 1)) if username else ""
         with transaction(conn):
@@ -159,6 +160,8 @@ def login(conn, username, password, now=None):
             raise_later = AuthError("帳號或密碼錯誤")
         else:
             conn.execute("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?", (row["id"],))
+            if needs_rehash(row["password_hash"]):          # 舊版較弱的雜湊參數：登入成功時自動升級
+                conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(password), row["id"]))
             audit.log(conn, row["id"], "auth.login", "user", row["id"], now=now)
             raise_later = None
     if raise_later:
@@ -198,5 +201,10 @@ def change_password(conn, session, old_password, new_password, now=None):
 
 def _root_password_known(conn, password, user_id, now=None):
     """最高管理員的密碼已知：報表 PDF 的加密金鑰跟著換成這個密碼（報表密碼＝最高管理員密碼）。"""
+    from . import backup_crypto
     from .services import report_lock
     report_lock.sync_root_password(conn, password, user_id, now)
+    try:
+        backup_crypto.sync_root_password(conn, password)      # 第二備份位置的加密備份也用這個密碼包裝金鑰
+    except ValueError:
+        pass

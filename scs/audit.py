@@ -63,10 +63,18 @@ def check_fingerprint(conn, count, hash_prefix):
     return False, f"不相符：第 {count} 筆紀錄和紙本上印的不同，表示之前的紀錄被刪改過"
 
 
-def verify_chain(conn):
-    """回傳第一筆被竄改的 id；全部正確回傳 None。"""
+def verify_chain(conn, last=None):
+    """回傳第一筆被竄改的 id；全部正確回傳 None。last：只驗最後 N 筆（啟動時快速檢查用）。"""
     prev = GENESIS
-    for r in conn.execute("SELECT * FROM audit_logs ORDER BY id"):
+    rows = conn.execute("SELECT * FROM audit_logs ORDER BY id")
+    if last:
+        total = conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
+        if total > last:
+            rows = conn.execute("SELECT * FROM audit_logs ORDER BY id LIMIT -1 OFFSET ?", (total - last,))
+            prev = None
+    for r in rows:
+        if prev is None:                     # 從中間開始：以第一筆記錄的 prev_hash 為起點
+            prev = r["prev_hash"]
         expected = _digest(prev, r["ts"], r["user_id"], r["action"], r["entity"], r["entity_id"],
                            r["before_json"], r["after_json"], r["summary"])
         if r["prev_hash"] != prev or r["hash"] != expected:

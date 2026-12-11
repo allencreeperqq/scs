@@ -14,7 +14,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-RUNTIME_VERSION = 1
+RUNTIME_VERSION = 2          # 2：v1.0（加入 AES-GCM、DPAPI 用的 ctypes.wintypes、secrets 等模組）
 
 
 def data_dir():
@@ -33,7 +33,10 @@ def log(msg):
     try:
         d = data_dir()
         d.mkdir(parents=True, exist_ok=True)
-        with open(d / "error.log", "a", encoding="utf-8") as f:
+        f = d / "error.log"
+        if f.exists() and f.stat().st_size > 1024 * 1024:      # 超過 1 MB 輪替
+            f.replace(d / "error.log.1")
+        with open(f, "a", encoding="utf-8") as f:
             f.write(f"===== {datetime.now():%Y-%m-%d %H:%M:%S} 啟動器\n{msg}\n")
     except OSError:
         pass

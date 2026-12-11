@@ -56,9 +56,18 @@ def install(widget, conn, session, path):
     import scs
     from scs import updater
     from scs.license_key import PUBLIC_KEY_B64
+    import io
+    from scs.update_feed import MAX_PACKAGE_BYTES
     rt = updater.runtime_version()
     try:
-        m = updater.verify_package(path, PUBLIC_KEY_B64, scs.__version__, rt)
+        # 讀進記憶體一次：確認視窗顯示的內容和實際安裝的一定是同一份（檔案中途被換掉也沒用）
+        if Path(path).stat().st_size > MAX_PACKAGE_BYTES:
+            raise updater.UpdateError("更新包太大")
+        package = io.BytesIO(Path(path).read_bytes())
+        m = updater.verify_package(package, PUBLIC_KEY_B64, scs.__version__, rt)
+    except OSError as e:
+        alerts.error(widget, f"無法讀取更新包：{e}", "無法使用這個更新包")
+        return False
     except updater.UpdateError as e:
         alerts.error(widget, e, "無法使用這個更新包")
         return False
@@ -79,7 +88,7 @@ def install(widget, conn, session, path):
         conn.backup(dst)
         dst.close()
     try:
-        updater.apply_package(path, updates_home(), PUBLIC_KEY_B64, scs.__version__, rt)
+        updater.apply_package(package, updates_home(), PUBLIC_KEY_B64, scs.__version__, rt)
     except (updater.UpdateError, OSError) as e:
         alerts.error(widget, e, "更新失敗")
         return False
@@ -110,6 +119,8 @@ def rollback(widget, conn, session):
                                     "移除所有已匯入的更新包（" + "、".join(v for v, _, _ in ups) + "），回到安裝時的版本？",
                                     "資料庫不會被刪除；若新版本曾升級資料庫結構，舊版本仍可讀取（只新增欄位）。"):
         return False
+    from scs import anchor
+    anchor.clear_version_floor()                 # 正常的退回：不要觸發「程式被換回舊版」警示
     updater.remove_updates(updates_home())
     with transaction(conn):
         audit.log(conn, session.user_id, "app.rollback",

@@ -115,9 +115,22 @@ class TestNetworkIsolation(unittest.TestCase):
     def test_fetcher_only_downloads(self):
         for name in ("crl_fetcher.py", "update_checker.py"):
             src = (ROOT / "ui" / name).read_text(encoding="utf-8")
-            for bad in (".post(", ".put(", "sendCustomRequest", ".deleteResource("):
-                self.assertNotIn(bad, src)
+            for bad in (".post(", ".put(", "sendCustomRequest", ".deleteResource(", "setRawHeader", "QUrlQuery",
+                        ".setQuery(", "QHttpMultiPart"):
+                self.assertNotIn(bad, src, name)
             self.assertIn("self.nam.get(", src)
+
+    def test_network_urls_only_come_from_fixed_constants(self):          # 審查 S3：網址不能由使用者輸入組成
+        import scs.update_feed as uf
+        crl = (ROOT / "ui" / "crl_fetcher.py").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"QUrl\(([^)]*)\)", crl), ["self.url"])
+        self.assertIn("self.url = lic.revocation_url()", crl)
+        upd = (ROOT / "ui" / "update_checker.py").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"QUrl\(([^)]*)\)", upd), ["url"])               # 只在 _request() 裡
+        self.assertEqual(sorted(re.findall(r"(?<!def )_request\(([^,]+),", upd)), ['feed["package"]["url"]', "self.url"])
+        self.assertIn("self.url = url or update_feed.FEED_URL", upd)
+        self.assertTrue(uf.FEED_URL.startswith("https://github.com/"))
+        self.assertTrue(uf.ALLOWED_PREFIX.startswith("https://github.com/"))
 
 
 if __name__ == "__main__":

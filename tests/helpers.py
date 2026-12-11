@@ -13,6 +13,11 @@ import scs.license_key as license_key
 from scs import auth, db
 
 os.environ["SCS_NO_NETWORK"] = "1"      # 測試不連網路（撤銷清單下載器不啟動）
+import tempfile as _tempfile
+from scs import anchor as _anchor, backup_crypto as _bc, security as _security
+_security._N = 2**12                     # 測試用較低的 scrypt 成本（正式 2^16），否則測試會很慢
+_bc._SCRYPT = {"n": 2**10, "r": 8, "p": 1}
+_anchor.STORE_FILE = str(__import__("pathlib").Path(_tempfile.mkdtemp(prefix="scs-anchor-")) / "anchors.json")
 from scs.services import payments, people
 
 T0 = datetime(2026, 12, 1, 10, 0)          # 週二 10:00

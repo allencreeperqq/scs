@@ -8,27 +8,33 @@
 ・從 v0.7 升級：最高管理員登入一次之前還沒有金鑰 → 月報不能匯出、history 自動總表會等金鑰產生後才補做
 
 v0.7 曾使用「管理員自訂的共用報表密碼」：舊設定保留，管理員以上仍可查看（用來打開 v0.7 匯出的舊 PDF）。
+
+v1.0（審查 S1、S2）：檔案金鑰與 v0.7 舊密碼改用 scs.secretstore 保護（Windows＝DPAPI，綁這台電腦與 Windows 帳號），
+不再用寫在程式裡的固定遮罩。舊格式在讀取時自動搬移（稽核 report.key_migrate，不列月報）。
+資料庫被複製到別台電腦時金鑰解不開 → 視同尚未產生，最高管理員登入一次就會重新產生。
 """
 import base64
-import hashlib
 import json
 
-from .. import audit, clock, pdfcrypt
+from .. import audit, clock, pdfcrypt, secretstore
 from ..auth import reauthenticate, require
 from ..db import get_setting, set_setting, transaction
 
 PERM = "report_password"                 # 管理員以上：查看 v0.7 的舊報表密碼
 KEY = "report_pdf_keys"
 LEGACY_KEY = "report_pdf_password"
-_MASK = hashlib.sha256(b"DreamON report password v1").digest()
-
-
-def _xor(raw):
-    return bytes(b ^ _MASK[i % 32] for i, b in enumerate(raw))
+_xor = secretstore.xor          # v0.8 以前的固定遮罩（只用來讀舊資料）
 
 
 def _deobf(blob):
     return _xor(base64.b64decode(blob)).decode("utf-8")
+
+
+def _legacy_pw(entry):
+    """v0.7 舊密碼：新格式 pw2（secretstore），舊格式 pw（固定遮罩）。"""
+    if entry.get("pw2"):
+        return secretstore.unprotect(entry["pw2"]).decode("utf-8")
+    return _deobf(entry["pw"])
 
 
 def _stored(conn):
@@ -46,10 +52,41 @@ def keys(conn):
         return None
     try:
         k = {f: bytes.fromhex(d[f]) for f in pdfcrypt.KEY_FIELDS if f != "file_key"}
-        k["file_key"] = _xor(bytes.fromhex(d["fk"]))
-    except (KeyError, ValueError, TypeError):
+        if d.get("fk2"):
+            k["file_key"] = secretstore.unprotect(d["fk2"])
+        else:
+            k["file_key"] = _xor(bytes.fromhex(d["fk"]))          # v0.8 舊格式
+    except (KeyError, ValueError, TypeError, secretstore.SecretError):
+        return None                       # 例如資料庫被搬到別台電腦：最高管理員登入後會重新產生
+    if len(k["file_key"]) != 32:
         return None
     return k
+
+
+def migrate_storage(conn, now=None):
+    """把固定遮罩的舊資料改用 secretstore 保護（程式啟動時呼叫；已搬過就不做事）。回傳是否有搬移。"""
+    moved = False
+    d = _stored(conn)
+    if d and not d.get("fk2") and d.get("fk"):
+        k = keys(conn)
+        if k:
+            d["fk2"] = secretstore.protect(k["file_key"])
+            del d["fk"]
+            set_setting(conn, KEY, json.dumps(d))
+            moved = True
+    h = _legacy(conn)
+    if any(not x.get("pw2") for x in h):
+        for x in h:
+            if not x.get("pw2"):
+                x["pw2"] = secretstore.protect(_deobf(x["pw"]).encode("utf-8"))
+                x.pop("pw", None)
+        set_setting(conn, LEGACY_KEY, json.dumps(h, ensure_ascii=False))
+        moved = True
+    if moved:
+        with transaction(conn):
+            audit.log(conn, None, "report.key_migrate",
+                      after={"protection": "dpapi" if secretstore.is_strong() else "mask"}, now=now)
+    return moved
 
 
 def is_set(conn):
@@ -76,7 +113,7 @@ def sync_root_password(conn, password, actor_id=None, now=None):
         return False
     now = now or clock.now()
     d = {f: k[f].hex() for f in pdfcrypt.KEY_FIELDS if f != "file_key"}
-    d["fk"] = _xor(k["file_key"]).hex()
+    d["fk2"] = secretstore.protect(k["file_key"])
     d["at"] = clock.ts(now)
     with transaction(conn):
         set_setting(conn, KEY, json.dumps(d))
@@ -106,4 +143,10 @@ def reveal_legacy(conn, session, login_password, now=None):
     reauthenticate(conn, session, login_password)
     with transaction(conn):
         audit.log(conn, session.user_id, "report.password_view", now=now)
-    return [(x["at"], x["by"], _deobf(x["pw"])) for x in reversed(_legacy(conn))]
+    out = []
+    for x in reversed(_legacy(conn)):
+        try:
+            out.append((x["at"], x["by"], _legacy_pw(x)))
+        except secretstore.SecretError:
+            out.append((x["at"], x["by"], "（在別台電腦保護，這台電腦無法顯示）"))
+    return out

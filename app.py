@@ -29,15 +29,11 @@ else:
 def install_error_handler(log_path):
     """未預期的程式錯誤：寫入 error.log 並跳出紅色提示，不再無聲失敗。"""
     import traceback
-    from datetime import datetime
+    from scs import errlog
 
     def hook(exc_type, exc, tb):
         text = "".join(traceback.format_exception(exc_type, exc, tb))
-        try:
-            with open(log_path, "a", encoding="utf-8") as f:
-                f.write(f"===== {datetime.now():%Y-%m-%d %H:%M:%S}\n{text}\n")
-        except OSError:
-            pass
+        errlog.write(log_path, "程式錯誤", text)          # 遮蔽電話／身分證／Email，超過 1 MB 輪替
         if sys.__stderr__ is not None:     # Windows 視窗模式（pythonw）沒有 stderr
             sys.__stderr__.write(text)
         try:

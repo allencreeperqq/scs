@@ -37,6 +37,9 @@ RUNTIME_EXTRAS = [
     "logging.handlers", "glob", "fnmatch", "threading", "queue", "hmac", "unicodedata", "locale",
     "configparser", "cryptography.hazmat.primitives.ciphers", "xml.etree.ElementTree", "html.parser", "email", "email.mime.text", "urllib.parse",
     "importlib.resources", "math", "fractions", "calendar", "sqlite3", "json", "base64", "hashlib",
+    # v1.0（RUNTIME_VERSION 2）：備份加密、DPAPI、救援碼、稽核錨點
+    "cryptography.hazmat.primitives.ciphers.aead", "ctypes", "ctypes.wintypes", "secrets", "struct", "winreg",
+    "io", "http.client",
 ]
 
 a = Analysis(

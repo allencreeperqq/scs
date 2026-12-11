@@ -331,30 +331,66 @@ class AdminPage(QWidget):
         if not 0 <= i < len(self.backup_files):
             alerts.error(self, "請先在表格中選取要還原的備份")
             return
-        path = self.backup_files[i][0]
+        chosen = self.backup_files[i][0]
+        tmp = None
+        try:
+            path, tmp = self._open_backup(chosen)
+            if path is None:
+                return
+            self._restore_from(chosen, path)
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+
+    def _open_backup(self, chosen):
+        """加密備份（第二備份位置的 *.db.enc）先解密到暫存檔。回傳 (要還原的檔案, 暫存檔)；取消回傳 (None, None)。"""
+        from scs import backup, backup_crypto
+        if not backup_crypto.is_encrypted(chosen):
+            return chosen, None
+        tmp_dir = backup.backup_root(self.conn) / "restore_tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp = tmp_dir / chosen.name.removesuffix(backup_crypto.SUFFIX)
+        password = None
+        while True:
+            try:
+                backup_crypto.decrypt_file(self.conn, chosen, tmp, password)
+                return tmp, tmp
+            except backup_crypto.NeedPassword as e:
+                password, ok = QInputDialog.getText(self, "加密的備份", str(e), QLineEdit.Password)
+                if not ok:
+                    return None, None
+            except OSError as e:
+                alerts.error(self, e, "無法使用這個備份")
+                return None, None
+
+    def _restore_from(self, chosen, path):
+        from scs import anchor, backup
         try:
             info = backup.inspect_backup(path)
         except OSError as e:
             alerts.error(self, e, "無法使用這個備份")
             return
         pw = alerts.confirm_critical(
-            self, "還原備份", f"把整個資料庫換成這份備份？\n{path.name}",
+            self, "還原備份", f"把整個資料庫換成這份備份？\n{chosen.name}",
             f"備份內有 {info['students']} 位學生，最後一筆紀錄時間 {info['last_activity']}。\n"
             "目前的資料會先另存一份「還原前」備份；還原後程式會重新開啟。", type_text="還原")
         if pw is None:
             return
         if not alerts.run(self, auth.reauthenticate, self.conn, self.get_session(), pw)[0]:
             return
-        ok, res = alerts.run(self, backup.restore, self.conn, path)
-        if not ok:
+        before = anchor.current(self.conn)            # 還原是合法的倒退：把還原前的稽核錨點記下來（審查 S6）
+        try:
+            safety, _ = backup.restore(self.conn, path)
+        except OSError as e:
+            alerts.error(self, e, "還原失敗")
             return
-        safety, _ = res
         from scs.db import transaction
         with transaction(self.conn):
             audit.log(self.conn, self.get_session().user_id, "backup.restore",
-                      after={"from": str(path), "safety": str(safety)},
-                      summary=f"從備份還原資料庫：{path.name}")
-        alerts.confirm(self, "已還原", f"已還原 {path.name}。\n還原前的資料另存在：{safety}\n\n按「確認」重新開啟程式。")
+                      after={"from": str(chosen), "safety": str(safety), "before_anchor": before},
+                      summary=f"從備份還原資料庫：{chosen.name}")
+        anchor.save(self.conn)
+        alerts.confirm(self, "已還原", f"已還原 {chosen.name}。\n還原前的資料另存在：{safety}\n\n按「確認」重新開啟程式。")
         self.restart()
 
     # ----- 程式更新 -----

@@ -3,7 +3,6 @@
 最下面：程式更新（自動連上 GitHub 檢查，任何帳號都可以下載安裝、匯入更新包或回復）、關於（版本、授權使用契約）；
 開發者停止更新維護後，頁面最下方會註明「開發者已經停止更新維護該系統」。
 """
-import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
@@ -325,7 +324,10 @@ class SettingsPage(QWidget):
             return
         if not update_install.can_install(self, self.conn, self.get_session()):
             return
-        dest = Path(tempfile.gettempdir()) / self.up_feed["package"]["name"]
+        from ui.update_install import updates_home
+        folder = updates_home() / "downloads"          # 程式自己的資料夾，不放共用暫存區
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / self.up_feed["package"]["name"]
         c.progress.connect(self._progress)
         c.downloaded.connect(self._downloaded)
         if not c.download(self.up_feed, str(dest)):

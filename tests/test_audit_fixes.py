@@ -135,7 +135,7 @@ class TestBackup(Base):
             backup.run_daily(self.fconn, keep=3, extra_dir=str(extra), now=T0 + timedelta(days=i))
         daily = sorted((self.tmp / "backups" / "daily").glob("*.db"))
         self.assertEqual(len(daily), 3)
-        self.assertEqual(len(list((extra / "DreamON備份").glob("*.db"))), 3)
+        self.assertEqual(len(list((extra / "DreamON備份").glob("*.db.enc"))), 3)     # v1.0 起第二位置是加密檔
         self.assertFalse(backup.daily_due(self.fconn, T0 + timedelta(days=4, hours=2)))
         self.assertEqual(backup.status(self.fconn, T0 + timedelta(days=4))["days_since"], 0)
         snap = backup.make_backup(self.fconn, self.tmp / "snap")
@@ -168,7 +168,7 @@ class TestExemptDay(Base):
 
 class TestRootReset(Base):
     def blob(self, **kw):
-        p = {"type": "root_reset", "machine": "abcd1234abcd1234", "nonce": "n1",
+        p = {"type": "root_reset", "machine": "abcd1234abcd1234", "nonce": "n1-0123456789abcd",
              "issued_at": "2026-12-01 09:00:00", "expires_at": "2026-12-04 09:00:00", **kw}
         return sign(self.key, p)
 
