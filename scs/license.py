@@ -8,8 +8,9 @@
 撤銷清單 payload（開發端放在固定網址，門市程式每天「只下載」一次，不上傳任何資料）：
   {"type": "revocation_list", "issued_at": "YYYY-MM-DD HH:MM:SS", "revoked": [license_id, ...]}
 
-授權預設「不限期」：開發端主動撤銷（把授權編號放進撤銷清單，也就是「從 GitHub 下架授權」）後，
-門市下載到清單就會變成「停止更新維護」。也可簽發有到期日的授權，到期後同樣是「停止更新維護」。
+「撤銷清單」在畫面與契約上稱為「維護狀態清單」。授權預設「不限期」：開發端把授權編號放進清單
+（「從 GitHub 下架授權」）後，門市下載到清單就顯示「開發者已經停止更新維護該系統」。
+也可簽發有維護到期日的授權，到期後同樣是停止更新維護。被標示停止更新維護的授權檔仍是有效的授權檔（契約第四條第五項）。
 
 ・停止更新維護（被撤銷／到期）：開啟程式時提醒一次，按確定後「所有功能照常使用」，只是不能再更新程式
 ・沒有授權／授權檔無效／不是這台電腦的授權／系統時間被調回 → 唯讀模式（仍可登入、檢視、匯出報表）
@@ -44,16 +45,18 @@ MESSAGES = {
     VALID: "授權有效",
     MISSING: "尚未匯入授權，系統為唯讀模式",
     INVALID: "授權檔簽章不符或已損毀，系統為唯讀模式",
-    EXPIRED: "該軟體已經停止更新維護（授權期限已到），所有功能仍可繼續使用，但不再提供程式更新",
+    EXPIRED: "開發者已經停止更新維護該系統（維護期限已到），本軟體仍可正常使用，但不再提供程式更新",
     WRONG_MACHINE: "授權不屬於這台電腦，系統為唯讀模式",
-    CLOCK_ROLLBACK: "偵測到系統時間被調回，系統為唯讀模式",
-    REVOKED: "該軟體已經停止更新維護（開發端已停止授權），所有功能仍可繼續使用，但不再提供程式更新",
+    CLOCK_ROLLBACK: ("偵測到電腦時間被調回，系統為唯讀模式。請先把電腦時間校正為正確時間；"
+                     "校正後仍未恢復，請管理員以上到「首頁 → 系統狀態」按「電腦時間已校正，解除鎖定」"),
+    REVOKED: "開發者已經停止更新維護該系統，本軟體仍可正常使用，但不再提供程式更新",
     OFFLINE: "（已停用）",
 }
 ENDED_STATES = (REVOKED, EXPIRED)                 # 停止更新維護：仍可使用全部功能
 USABLE_STATES = (VALID,) + ENDED_STATES
-ENDED_NOTICE = "該軟體已經停止更新維護"
-ENDED_FOOTER = "該軟體之開發人員已經停止授權更新"
+ENDED_NOTICE = "開發者已經停止更新維護該系統"
+ENDED_MESSAGE = "開發者已經停止更新維護該系統，本軟體仍可正常使用"     # 與契約第四條第四項第一款一致
+ENDED_FOOTER = ENDED_NOTICE
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,7 @@ class LicenseStatus:
 
     @property
     def ended(self):
-        """開發端已停止授權（撤銷或到期）：仍可使用全部功能，但不再更新。"""
+        """開發者已經停止更新維護該系統（撤銷或到期）：仍可使用全部功能，但不再更新。"""
         return self.state in ENDED_STATES
 
     @property
@@ -168,9 +171,45 @@ def _latest_seen(conn):
     稽核紀錄只能新增、而且有 hash chain，刪掉 clock_last_seen 設定也騙不過時間倒退檢查。
     """
     seen = get_setting(conn, "clock_last_seen")
-    row = conn.execute("SELECT ts FROM audit_logs ORDER BY id DESC LIMIT 1").fetchone()
+    row = conn.execute("SELECT ts FROM audit_logs WHERE id > ? ORDER BY id DESC LIMIT 1",
+                       (_clock_ack_id(conn),)).fetchone()
     cands = [clock.parse_ts(x) for x in (seen, row[0] if row else None) if x]
     return max(cands) if cands else None
+
+
+def _clock_ack_id(conn):
+    """解除時間鎖定時記下的稽核紀錄編號：在這之前的紀錄（可能帶著錯誤的未來時間）不再用來判斷。"""
+    try:
+        return int(json.loads(get_setting(conn, "clock_unlock") or "{}").get("audit_id", 0))
+    except (ValueError, TypeError, AttributeError):
+        return 0
+
+
+def unlock_clock(conn, session, login_password, now=None, public_key_b64=None):
+    """契約第四條第七項：電腦時間校正後，管理員以上自行解除「時間被調回」的唯讀鎖定（留下稽核紀錄）。
+
+    例如電腦曾經被設成未來的日期又改回來，系統會以為時間倒退；確認現在的時間正確後按解除即可。
+    不能早於開發者維護狀態清單的簽發時間（那是可信的時間）。
+    """
+    from .auth import reauthenticate
+    now = now or clock.now()
+    require(session, "unlock")
+    reauthenticate(conn, session, login_password)
+    if check(conn, now, public_key_b64).state != CLOCK_ROLLBACK:
+        raise ValidationError("目前沒有「時間被調回」的鎖定，不需要解除")
+    crl = parse_and_verify(get_setting(conn, "crl_blob"), public_key_b64, "revocation_list")
+    if crl and now < clock.parse_ts(crl["issued_at"]) - CRL_CLOCK_SLACK:
+        raise ValidationError(f"電腦時間仍然不正確（比開發者在 {crl['issued_at'][:10]} 發布的維護狀態清單還早），"
+                              "請先把電腦的日期與時間校正正確")
+    before = _latest_seen(conn)
+    last_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_logs").fetchone()[0]
+    with transaction(conn):
+        set_setting(conn, "clock_unlock", json.dumps({"audit_id": last_id, "at": clock.ts(now)}))
+        set_setting(conn, "clock_last_seen", clock.ts(now))
+        audit.log(conn, session.user_id, "license.clock_unlock",
+                  before={"latest_seen": clock.ts(before) if before else None}, after={"now": clock.ts(now)},
+                  summary=f"{session.display_name} 確認電腦時間正確，解除時間倒退鎖定"
+                          f"（系統原本記錄的最晚時間：{clock.ts(before)[:16] if before else '—'}）", now=now)
 
 
 def check(conn, now=None, public_key_b64=None, this_machine=None, url=None):   # url：舊參數，已不使用
@@ -206,8 +245,7 @@ def import_license(conn, session, blob, now=None, public_key_b64=None, this_mach
     machine = payload.get("machine", "*")
     if machine != "*" and machine != (this_machine or machine_id()):
         raise ValidationError("這份授權是發給另一台電腦的，請把本機機器碼提供給開發端重新簽發")
-    if payload.get("license_id") and payload["license_id"] in _revoked_ids(conn, public_key_b64):
-        raise ValidationError("這份授權已被開發端撤銷")
+    # 契約第四條第五項：被標示停止更新維護的授權檔仍是有效的授權檔，可以匯入（例如重灌後）
     with transaction(conn):
         set_setting(conn, "license_blob", blob.strip())
         set_setting(conn, "license_imported_at", clock.ts(now or clock.now()))
@@ -269,13 +307,13 @@ def apply_revocation_list(conn, blob, now=None, public_key_b64=None, source="fil
     set_setting(conn, "crl_last_attempt", clock.ts(now))
     crl = parse_and_verify(blob, public_key_b64, "revocation_list")
     if crl is None:
-        record_fetch_failure(conn, "撤銷清單簽章不符", now)
-        return False, "撤銷清單簽章不符，已忽略"
+        record_fetch_failure(conn, "維護狀態清單簽章不符", now)
+        return False, "維護狀態清單簽章不符，已忽略"
     issued = clock.parse_ts(crl["issued_at"])
     current = parse_and_verify(get_setting(conn, "crl_blob"), public_key_b64, "revocation_list")
     if current and issued < clock.parse_ts(current["issued_at"]):
-        record_fetch_failure(conn, "收到比目前更舊的撤銷清單", now)
-        return False, "收到比目前更舊的撤銷清單，已忽略"
+        record_fetch_failure(conn, "收到比目前更舊的維護狀態清單", now)
+        return False, "收到比目前更舊的維護狀態清單，已忽略"
     set_setting(conn, "crl_last_success", clock.ts(now))
     set_setting(conn, "crl_last_error", "")
     fresh = now if source == "download" else min(now, issued)
@@ -290,7 +328,7 @@ def apply_revocation_list(conn, blob, now=None, public_key_b64=None, source="fil
     if not last_seen or floor > clock.parse_ts(last_seen):
         set_setting(conn, "clock_last_seen", clock.ts(floor))
     if current and current["issued_at"] == crl["issued_at"]:
-        return False, "撤銷清單沒有變動"
+        return False, "維護狀態清單沒有變動"
 
     lic = parse_and_verify(get_setting(conn, "license_blob"), public_key_b64) or {}
     lid = lic.get("license_id")
@@ -299,9 +337,9 @@ def apply_revocation_list(conn, blob, now=None, public_key_b64=None, source="fil
         set_setting(conn, "crl_blob", blob.strip())
         audit.log(conn, None, "license.crl_update", after={"issued_at": crl["issued_at"],
                                                            "count": len(crl.get("revoked", []))},
-                  summary="開發端已停止授權：本軟體停止更新維護（所有功能仍可繼續使用）" if newly_revoked else None,
+                  summary="開發者已經停止更新維護該系統（本軟體仍可正常使用）" if newly_revoked else None,
                   now=now)
-    return True, "撤銷清單已更新"
+    return True, "維護狀態清單已更新"
 
 
 def revocation_status(conn):

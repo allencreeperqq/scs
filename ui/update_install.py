@@ -35,10 +35,15 @@ def can_install(widget, conn, session):
         return False
     st = guard.status(conn).license
     if st.ended:
-        alerts.error(widget, lic.ENDED_FOOTER + "，不能再安裝程式更新。", "無法更新")
+        alerts.error(widget, lic.ENDED_NOTICE + "，不能再安裝程式更新（本軟體仍可正常使用）。", "無法更新")
         return False
     if not st.ok:
         alerts.error(widget, f"{st.message}。\n需要有效的授權才能安裝程式更新。", "無法更新")
+        return False
+    from scs import agreement
+    if not agreement.accepted(conn):
+        alerts.error(widget, "最高管理員還沒有同意目前版本的軟體授權使用契約（契約第九條）。\n"
+                             "請最高管理員登入並同意後，才能安裝程式更新。", "無法更新")
         return False
     if updater.runtime_version() is None:
         alerts.error(widget, "目前是開發模式（直接執行原始碼），請在安裝版裡更新。")

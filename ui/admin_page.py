@@ -194,10 +194,10 @@ class AdminPage(QWidget):
         b.setProperty("kind", "primary")
         b.clicked.connect(self.import_license)
         row.addWidget(b)
-        c = QPushButton("立即檢查撤銷清單")
+        c = QPushButton("立即檢查維護狀態")
         c.clicked.connect(self.check_crl)
         row.addWidget(c)
-        d = QPushButton("匯入撤銷清單檔（離線）…")
+        d = QPushButton("匯入維護狀態清單檔（離線）…")
         d.clicked.connect(self.import_crl)
         row.addWidget(d)
         row.addStretch()
@@ -206,8 +206,18 @@ class AdminPage(QWidget):
         self.crl_label.setWordWrap(True)
         self.crl_label.setObjectName("muted")
         v.addWidget(self.crl_label)
-        note = QLabel("授權由開發端簽發，並可由開發端撤銷。系統每天會從固定網址「只下載」一次開發端簽章的撤銷清單，"
-                      "不會上傳任何資料。授權到期或被撤銷＝停止更新維護：所有功能照常使用，只是不能再更新程式。"
+        rrow = QHBoxLayout()
+        self.rescue_label = QLabel()
+        rrow.addWidget(self.rescue_label)
+        rb2 = QPushButton("重新產生救援碼…")
+        rb2.setToolTip("救援碼可能被別人看到、或想換一組時使用（舊的救援碼會作廢）")
+        rb2.clicked.connect(self.regenerate_rescue)
+        rb2.setEnabled(self.get_session().is_admin)
+        rrow.addWidget(rb2)
+        rrow.addStretch()
+        v.addLayout(rrow)
+        note = QLabel("授權由開發者簽發。系統每天會從固定網址「只下載」一次開發者簽章的維護狀態清單，"
+                      "不會上傳任何資料。開發者停止更新維護（或維護期限已到）後，本軟體仍可正常使用，只是不能再更新程式。"
                       "沒有匯入授權、或授權不屬於這台電腦時，系統為唯讀模式。")
         note.setWordWrap(True)
         v.addWidget(note)
@@ -232,7 +242,7 @@ class AdminPage(QWidget):
         uv.addLayout(urow)
         un = QLabel("一般請到「設定 → 程式更新」直接下載安裝；沒有網路時，可以把「DreamON-Update-版本.scsupd」"
                     "帶到這台電腦，在這裡匯入。更新前會自動備份資料庫；只接受開發端簽章的更新包。"
-                    "若更新需要新版執行環境，會提示改用完整安裝檔。開發端停止授權後不能再更新。")
+                    "若更新需要新版執行環境，會提示改用完整安裝檔。開發者停止更新維護後不能再更新。")
         un.setObjectName("muted")
         un.setWordWrap(True)
         uv.addWidget(un)
@@ -391,11 +401,26 @@ class AdminPage(QWidget):
         p = st.license.payload or {}
         self.lic_label.setText(f"<b>{st.license.message}</b><br/>客戶：{p.get('customer', '—')}　"
                                f"授權編號：{p.get('license_id', '—')}　到期日：{st.license.expiry_text}")
+        from scs import rescue
+        ri = rescue.info(self.conn)
+        self.rescue_label.setText(f"最高管理員救援碼：{'已於 ' + ri['created_at'][:16] + ' 產生' if ri else '尚未產生（最高管理員登入時會產生）'}")
         r = lic.revocation_status(self.conn)
         self.crl_label.setText(
-            f"撤銷清單網址：{r['url'] or '（未設定，不做線上撤銷檢查）'}<br/>"
+            f"維護狀態清單網址：{r['url'] or '（未設定，不做線上檢查）'}<br/>"
             f"目前清單時間：{r['list_issued_at'] or '—'}　最後成功下載：{r['last_success'] or '—'}"
             + (f"<br/>最後一次失敗：{r['last_error']}（{r['last_attempt']}）" if r["last_error"] else ""))
+
+    def regenerate_rescue(self):
+        from scs import rescue
+        from ui.rescue_dialog import RescueCodeDialog
+        pw = alerts.confirm_critical(self, "重新產生救援碼", "請輸入您的登入密碼。",
+                                     "舊的救援碼會立刻作廢，請抄下新的救援碼。")
+        if pw is None:
+            return
+        ok, code = alerts.run(self, rescue.regenerate, self.conn, self.get_session(), pw)
+        if ok:
+            RescueCodeDialog(code, self, "已產生新的救援碼，舊的救援碼已作廢。").exec()
+            self.load_license()
 
     def import_license(self):
         path, _ = QFileDialog.getOpenFileName(self, "選擇授權檔", str(Path.home()), "授權檔 (*.txt *.lic);;所有檔案 (*)")
@@ -406,7 +431,7 @@ class AdminPage(QWidget):
     def check_crl(self):
         f = self.window().fetcher if hasattr(self.window(), "fetcher") else None
         if f is None or not f.url:
-            alerts.error(self, "沒有設定撤銷清單網址")
+            alerts.error(self, "沒有設定維護狀態清單網址")
             return
         f.updated.connect(self._crl_done)
         f.fetch_now()
@@ -417,8 +442,8 @@ class AdminPage(QWidget):
         self.load_license()
 
     def import_crl(self):
-        path, _ = QFileDialog.getOpenFileName(self, "選擇撤銷清單檔", str(Path.home()), "撤銷清單 (*.txt);;所有檔案 (*)")
-        if not path or not alerts.confirm(self, "匯入撤銷清單", "匯入開發端提供的撤銷清單檔？"):
+        path, _ = QFileDialog.getOpenFileName(self, "選擇維護狀態清單檔", str(Path.home()), "維護狀態清單 (*.txt);;所有檔案 (*)")
+        if not path or not alerts.confirm(self, "匯入維護狀態清單", "匯入開發者提供的維護狀態清單檔？"):
             return
         from scs.auth import require
         if alerts.run(self, require, self.get_session(), "license_import")[0]:

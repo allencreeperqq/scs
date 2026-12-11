@@ -124,13 +124,17 @@ def main():
         setup = SetupAdminDialog(conn)
         if setup.exec() != SetupAdminDialog.Accepted:
             return 0
-        if not ensure_accepted(conn, setup.user_id):       # 建立最高管理員後：先同意授權使用契約
+        from ui.rescue_dialog import RescueCodeDialog
+        RescueCodeDialog(setup.rescue_code).exec()          # 建立最高管理員時產生的救援碼（只顯示這一次）
+        if not ensure_accepted(conn, setup.user_id):       # 再同意授權使用契約
             return 0
     login = LoginDialog(conn, "模擬資料" if args.simulate else "登入", SIM_HINT if args.simulate else None)
     if login.exec() != LoginDialog.Accepted:
         return 0
     if not ensure_accepted(conn, login.session.user_id):    # 舊版升級、或契約改版：最高管理員登入時同意
         return 0
+    from ui.rescue_dialog import ensure_rescue_code
+    ensure_rescue_code(conn, login.session.user_id)          # 舊版升級：最高管理員登入時補發救援碼
     win = MainWindow(conn, login.session, activity)
     if args.simulate:
         win.setWindowTitle(f"{win.windowTitle()}【模擬資料｜每次開啟都會重新產生，不影響正式資料】")

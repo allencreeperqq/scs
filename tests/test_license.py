@@ -40,12 +40,12 @@ class TestRevocation(Base):
         st = lic.check(self.conn, T0)
         self.assertEqual(st.state, lic.REVOKED)
         self.assertTrue(st.ended and st.usable and not st.ok)
-        self.assertIn("停止更新維護", st.message)
+        self.assertIn("開發者已經停止更新維護該系統", st.message)
         people.create_student(self.conn, self.staff, "新生", now=T0)        # 全部功能照常
         self.assertFalse(guard.status(self.conn, T0).read_only_for(self.staff))
         self.assertEqual(guard.status(self.conn, T0).reasons(), [])
         summ = [r["summary"] for r in audit.monthly_summary(self.conn, 2026, 12)]
-        self.assertIn("開發端已停止授權：本軟體停止更新維護（所有功能仍可繼續使用）", summ)
+        self.assertIn("開發者已經停止更新維護該系統（本軟體仍可正常使用）", summ)
 
     def test_unrevoke_with_newer_list(self):
         set_revoked(self.reg, self.lid, True)
@@ -81,14 +81,14 @@ class TestRevocation(Base):
         lic.apply_revocation_list(self.conn, self.crl(T0 + timedelta(days=5)), now=T0)
         self.assertEqual(lic.check(self.conn, T0).state, lic.CLOCK_ROLLBACK)
 
-    def test_cannot_import_revoked_or_other_machine_license(self):
+    def test_revoked_license_importable_but_other_machine_not(self):      # 契約第四條第五項（v0.8）
         set_revoked(self.reg, self.lid, True)
         lic.apply_revocation_list(self.conn, self.crl(T0), now=T0)
         blob2, p2 = issue_license(self.key, self.reg, "測試教室", "2027-12-31", now=T0)
         set_revoked(self.reg, p2["license_id"], True)
         lic.apply_revocation_list(self.conn, self.crl(T0 + timedelta(minutes=1)), now=T0 + timedelta(minutes=1))
-        with self.assertRaises(ValidationError):
-            lic.import_license(self.conn, self.admin, blob2, now=T0 + timedelta(minutes=1))
+        lic.import_license(self.conn, self.admin, blob2, now=T0 + timedelta(minutes=1))   # 停止維護的授權仍有效
+        self.assertTrue(lic.check(self.conn, T0 + timedelta(minutes=1)).ended)
         blob3, _ = issue_license(self.key, self.reg, "測試教室", "2027-12-31", machine="other-machine", now=T0)
         with self.assertRaises(ValidationError):
             lic.import_license(self.conn, self.admin, blob3, now=T0 + timedelta(minutes=1), this_machine="this")

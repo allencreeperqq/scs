@@ -1,4 +1,4 @@
-"""每天下載一次開發端的撤銷清單（需求 7）。
+"""每天下載一次開發端的維護狀態清單（程式內部稱撤銷清單，需求 7）。
 
 這是整個程式「唯一」的網路程式碼：
 - 只發出 HTTPS GET，網址固定寫在 scs/license_key.py（門市無法修改）
@@ -65,12 +65,12 @@ class RevocationFetcher(QObject):
         try:
             if reply.error() != QNetworkReply.NoError:
                 lic.record_fetch_failure(self.conn, reply.errorString())
-                self.updated.emit(False, "無法連線下載撤銷清單：" + reply.errorString())
+                self.updated.emit(False, "無法連線下載維護狀態清單：" + reply.errorString())
                 return
             data = bytes(reply.read(MAX_BYTES + 1))
             if len(data) > MAX_BYTES:
-                lic.record_fetch_failure(self.conn, "撤銷清單檔案過大")
-                self.updated.emit(False, "撤銷清單檔案過大，已忽略")
+                lic.record_fetch_failure(self.conn, "維護狀態清單檔案過大")
+                self.updated.emit(False, "維護狀態清單檔案過大，已忽略")
                 return
             changed, msg = lic.apply_revocation_list(self.conn, data.decode("utf-8", "replace"), source="download")
             self.updated.emit(changed, msg)

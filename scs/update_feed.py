@@ -1,12 +1,12 @@
 """線上更新資訊：程式自動連上 GitHub 取得最新版本，最高管理員可在「設定 → 程式更新」下載安裝。
 
-・更新放在獨立的公開儲存庫（UPDATE_REPO），和授權／撤銷清單（dreamon-license 的 GitHub Pages）分開
+・更新放在獨立的公開儲存庫（UPDATE_REPO），和授權／維護狀態清單（dreamon-license 的 GitHub Pages）分開
 ・每個 Release 附上：
     update.txt                   更新資訊（開發端私鑰簽章，格式和授權檔相同），由 tools/publish_update.py 產生
     DreamON-Update-<版本>.scsupd  程式更新包（本身也有開發端簽章，安裝前會再完整驗證一次）
     DreamON-Setup-<版本>.exe      完整安裝檔（需要新版執行環境時改用它）
 ・程式只發出 HTTPS GET，不上傳任何門市資料
-・開發端停止授權（撤銷或到期）後不再檢查、也不能安裝更新
+・開發者停止更新維護（撤銷或到期）後不再檢查、也不能安裝更新
 
 update.txt 的內容（payload）：
   {"type": "update_feed", "version", "published_at", "notes", "min_runtime",
@@ -79,7 +79,7 @@ def latest(conn, public_key_b64=None):
 def status(conn, current_version, runtime, license_ok, public_key_b64=None):
     """設定頁顯示用。
 
-    state：ended（停止授權更新）／unknown（還沒取得資訊）／current（已是最新）／available（可以更新）／
+    state：ended（停止更新維護或授權無效）／unknown（還沒取得資訊）／current（已是最新）／available（可以更新）／
            installer（新版需要完整安裝檔）
     """
     p = latest(conn, public_key_b64)

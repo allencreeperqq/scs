@@ -1,7 +1,7 @@
 """設定頁：調整整體顯示（字體、日曆、顏色）與操作（自動登出、核對提醒）。管理員以上可修改。
 
 最下面：程式更新（自動連上 GitHub 檢查，任何帳號都可以下載安裝、匯入更新包或回復）、關於（版本、授權使用契約）；
-開發端停止授權後，頁面最下方會註明「該軟體之開發人員已經停止授權更新」。
+開發者停止更新維護後，頁面最下方會註明「開發者已經停止更新維護該系統」。
 """
 import tempfile
 from pathlib import Path
@@ -256,7 +256,7 @@ class SettingsPage(QWidget):
         import scs
         from scs import agreement, guard, license as lic, update_feed, updater
         st = guard.status(self.conn).license
-        self.ended_label.setText(lic.ENDED_FOOTER if st.ended else "")
+        self.ended_label.setText(lic.ENDED_MESSAGE if st.ended else "")
         self.ended_label.setVisible(st.ended)
         rec = agreement.accepted(self.conn)
         self.agree_label.setText(f"授權使用契約：{rec['by']} 於 {rec['at'][:16]} 同意（{rec['version']} 版）"
@@ -268,7 +268,7 @@ class SettingsPage(QWidget):
         busy = self.checker() is not None and self.checker().dl is not None
         lines = [f"目前版本：<b>{scs.__version__}</b>"]
         if u["state"] == "ended":
-            lines.append(f"<span style='color:#c0392b'><b>{lic.ENDED_FOOTER}</b>，不再提供程式更新。</span>"
+            lines.append(f"<span style='color:#c0392b'><b>{lic.ENDED_NOTICE}</b>，不再提供程式更新（本軟體仍可正常使用）。</span>"
                          if st.ended else f"<span style='color:#c0392b'>{st.message}，需要有效的授權才能更新。</span>")
         elif u["state"] == "unknown":
             lines.append("還沒有取得更新資訊" + (f"（{u['error']}）" if u["error"] else "，請確認網路後按「立即檢查更新」"))
@@ -284,6 +284,8 @@ class SettingsPage(QWidget):
                              "（執行環境有更新，不能用更新包）。資料庫不會被刪除。")
             if f.get("notes") and u["state"] != "current":
                 lines.append("更新內容：" + f["notes"].replace("\n", "<br/>"))
+        if rec is None and u["state"] in ("available", "installer", "current"):
+            lines.append("<span style='color:#d9822b'>最高管理員尚未同意目前版本的授權使用契約，同意之前不能安裝程式更新。</span>")
         if u["checked_at"]:
             lines.append(f"<span style='color:gray'>上次檢查：{u['checked_at'][:16]}</span>")
         self.up_label.setText("<br/>".join(lines))

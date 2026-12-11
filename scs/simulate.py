@@ -132,6 +132,8 @@ class Simulator:
         root = auth.login(c, root_name, root_pw, now=t0)
         from . import agreement
         agreement.accept(c, root.user_id, now=t0)        # 模擬資料每次都重新產生：契約視為已同意，不再跳出
+        from . import rescue
+        rescue.issue(c, root.user_id, now=t0)            # 模擬資料：救援碼不顯示（不會再跳出補發視窗）
         for u, pw, disp, role in SIM_ACCOUNTS[1:]:
             auth.create_user(c, root, u, disp, pw, role, now=t0)
         for u, pw, disp, role in SIM_ACCOUNTS:

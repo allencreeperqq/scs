@@ -36,7 +36,7 @@ def b64d(s):
 
 def status_of(lic, today):
     if lic["revoked"]:
-        return "已撤銷", "#c0392b"
+        return "已停止維護", "#c0392b"
     if lic["expires_on"] and lic["expires_on"] < today.isoformat():
         return "已過期", "#888888"
     return "有效", "#1e8449"
@@ -122,8 +122,8 @@ class LicenseWindow(QMainWindow):
         self.head.setWordWrap(True)
         lay.addWidget(self.head)
         bar = QHBoxLayout()
-        for text, fn in (("＋ 簽發新授權", self.issue), ("撤銷選取的授權", self.revoke), ("恢復選取的授權", self.unrevoke),
-                         ("發布撤銷清單到 GitHub Pages", self.publish), ("產生最高管理員重設檔", self.root_reset), ("檢查授權檔…", self.inspect), ("開啟授權檔資料夾", self.open_dir),
+        for text, fn in (("＋ 簽發新授權", self.issue), ("停止更新維護（選取的授權）", self.revoke), ("恢復更新維護", self.unrevoke),
+                         ("發布維護狀態清單到 GitHub Pages", self.publish), ("產生最高管理員重設檔", self.root_reset), ("檢查授權檔…", self.inspect), ("開啟授權檔資料夾", self.open_dir),
                          ("重新整理", self.refresh)):
             b = QPushButton(text)
             b.clicked.connect(fn)
@@ -140,8 +140,9 @@ class LicenseWindow(QMainWindow):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setVisible(False)
         lay.addWidget(self.table)
-        note = QLabel("撤銷＝從 GitHub 下架授權：撤銷後要發布撤銷清單，門市下載到後會顯示「該軟體已經停止更新維護」，"
-                      "仍可使用全部功能，但不能再更新程式（v0.8 起）。「有效到」= 可以取得更新到哪一天。")
+        note = QLabel("停止更新維護＝從 GitHub 下架授權：按下後要發布維護狀態清單，門市下載到後會顯示"
+                      "「開發者已經停止更新維護該系統，本軟體仍可正常使用」，但不能再更新程式（v0.8 起）。"
+                      "「有效到」= 維護到期日（可以取得更新到哪一天）。")
         note.setWordWrap(True)
         note.setStyleSheet("color:#667;")
         lay.addWidget(note)
@@ -236,7 +237,7 @@ class LicenseWindow(QMainWindow):
         reason, ok = QInputDialog.getText(self, "撤銷授權", f"撤銷 {l['license_id']}（{l['customer']}）的原因：")
         if not ok:
             return
-        if QMessageBox.question(self, "確認撤銷", f"確定撤銷 {l['customer']} 的授權？\n門市會停止更新維護（仍可使用全部功能）。撤銷後記得發布撤銷清單。"
+        if QMessageBox.question(self, "確認撤銷", f"確定停止 {l['customer']} 的更新維護？\n門市仍可正常使用全部功能。按下後記得發布維護狀態清單。"
                                 ) != QMessageBox.Yes:
             return
         set_revoked(Registry(REG_PATH), l["license_id"], True, reason)
@@ -253,7 +254,7 @@ class LicenseWindow(QMainWindow):
             self.publish(ask=True)
 
     def publish(self, ask=False):
-        if ask and QMessageBox.question(self, "發布撤銷清單", "現在把新的撤銷清單發布到 GitHub Pages？（門市約一天內會下載到）"
+        if ask and QMessageBox.question(self, "發布維護狀態清單", "現在把新的維護狀態清單發布到 GitHub Pages？（門市約一天內會下載到）"
                                         ) != QMessageBox.Yes:
             return
         key = self.key()
@@ -264,8 +265,8 @@ class LicenseWindow(QMainWindow):
         (OUT_DIR / "revocation.txt").write_text(blob + "\n", encoding="utf-8")
         ok, msg = push_crl_to_pages(blob)
         text = (f"撤銷 {len(payload['revoked'])} 份授權，時間 {payload['issued_at']}\n{msg}\n\n"
-                f"離線門市可用的檔案：{OUT_DIR / 'revocation.txt'}（在門市「系統管理 → 授權 → 匯入撤銷清單檔」匯入）")
-        (QMessageBox.information if ok else QMessageBox.warning)(self, "撤銷清單", text)
+                f"離線門市可用的檔案：{OUT_DIR / 'revocation.txt'}（在門市「系統管理 → 授權 → 匯入維護狀態清單檔」匯入）")
+        (QMessageBox.information if ok else QMessageBox.warning)(self, "維護狀態清單", text)
 
     def root_reset(self):
         key = self.key()

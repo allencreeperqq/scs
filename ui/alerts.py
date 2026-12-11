@@ -102,7 +102,7 @@ def ask_reason(parent, title, message, detail=None, default="", placeholder="請
 
 
 def notice(parent, title, message, detail=None):
-    """藍色通知視窗，只有一個「確定」按鈕（例如：軟體已停止更新維護）。"""
+    """藍色通知視窗，只有一個「確定」按鈕（例如：開發者已經停止更新維護該系統）。"""
     d = _LevelDialog(parent, 1, title, message, detail)
     d.buttons.setStandardButtons(QDialogButtonBox.Ok)
     d.buttons.button(QDialogButtonBox.Ok).setText("確定")

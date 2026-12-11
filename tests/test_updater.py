@@ -181,6 +181,8 @@ class TestLicensePageUpdate(UpdaterBase):
         conn = db.connect(":memory:")
         auth.create_admin(conn, "root", "老闆", "root-pass-1")
         root = auth.login(conn, "root", "root-pass-1")
+        from scs import agreement
+        agreement.accept(conn, root.user_id)          # 同意目前版本的契約才能更新（契約第九條）
         from ui.admin_page import AdminPage
         page = AdminPage(conn, lambda: root)
         pkg = self.package("9.9.0")
@@ -201,13 +203,13 @@ class TestLicensePageUpdate(UpdaterBase):
                   mock.patch("ui.alerts.confirm_important", return_value=True),
                   mock.patch("ui.alerts.confirm", return_value=False))
         from contextlib import ExitStack
-        with ExitStack() as stack:          # 停止授權後不能更新（v0.8）
+        with ExitStack() as stack:          # 開發者停止更新維護後不能更新（v0.8）
             for cm in common:
                 stack.enter_context(cm)
             stack.enter_context(lic_state(lic.REVOKED))
             err = stack.enter_context(mock.patch("ui.alerts.error"))
             page.import_update()
-            self.assertIn("停止授權更新", str(err.call_args))
+            self.assertIn("停止更新維護該系統", str(err.call_args))
         self.assertEqual(updater.installed_updates(self.data), [])
         with ExitStack() as stack:
             for cm in common:

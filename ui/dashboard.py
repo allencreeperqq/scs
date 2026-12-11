@@ -153,7 +153,15 @@ class Dashboard(QWidget):
         # 系統狀態
         c, v = card("系統狀態")
         st = guard.status(self.conn, now)
-        v.addWidget(QLabel("授權有效" if st.license.ok else st.license.message))   # 不顯示授權到期倒數
+        lab = QLabel("授權有效" if st.license.ok else st.license.message)   # 不顯示授權到期倒數
+        lab.setWordWrap(True)
+        v.addWidget(lab)
+        from scs import license as lic
+        if st.license.state == lic.CLOCK_ROLLBACK and s.can("unlock"):
+            b = QPushButton("電腦時間已校正，解除鎖定")
+            b.setProperty("kind", "primary")
+            b.clicked.connect(self.unlock_clock)
+            v.addWidget(b)
         from scs import backup
         bs = backup.status(self.conn, now)
         bl = QLabel(f"上次備份：{bs['last_at'][:16] if bs['last_at'] else '尚未備份'}"
@@ -215,6 +223,17 @@ class Dashboard(QWidget):
         from ui.rentals_page import open_rentals_dialog
         open_rentals_dialog(self.conn, self.get_session, self)
         self.refresh()
+
+    def unlock_clock(self):
+        from scs import license as lic
+        pw = alerts.confirm_critical(
+            self, "解除時間倒退鎖定", f"請先確認電腦目前的日期時間正確：{clock.ts(clock.now())[:16]}",
+            "電腦曾被設成錯誤（例如未來）的時間又改回來時，系統會以為時間被調回而變成唯讀。"
+            "確認時間正確後輸入您的登入密碼即可解除；會留下稽核紀錄。")
+        if pw is not None and alerts.run(self, lic.unlock_clock, self.conn, self.get_session(), pw,
+                                         success="已解除時間倒退鎖定")[0]:
+            self.refresh()
+            self.changed.emit()
 
     def goto(self, page):
         win = self.window()

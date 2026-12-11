@@ -187,11 +187,11 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self.notify_ended)
 
     def notify_ended(self):
-        """開發端停止授權（撤銷或到期）：每次開啟程式提醒一次，按確定後照常使用全部功能。"""
+        """開發者已經停止更新維護該系統（撤銷或到期）：每次開啟程式提醒一次，按確定後照常使用全部功能。"""
         from scs import license as lic
         from ui import alerts
-        alerts.notice(self, lic.ENDED_NOTICE, lic.ENDED_NOTICE + "。",
-                      "按「確定」後可以繼續使用全部功能，但開發端已不再提供程式更新與維護。")
+        alerts.notice(self, lic.ENDED_NOTICE, lic.ENDED_MESSAGE + "。",
+                      "按「確定」後可以繼續使用全部功能與全部資料，只是不再提供程式更新與維護。")
 
     # ----- 定時檢查 -----
     def tick(self):
@@ -275,6 +275,8 @@ class MainWindow(QMainWindow):
         if not ensure_accepted(self.conn, d.session.user_id):
             self.close()
             return
+        from ui.rescue_dialog import ensure_rescue_code
+        ensure_rescue_code(self.conn, d.session.user_id, self)
         changed_user = d.session.user_id != self.session.user_id
         self.session = d.session
         self.activity.last = datetime.now()

@@ -54,22 +54,56 @@ class LoginDialog(QDialog):
 
 
 class RootResetDialog(QDialog):
-    """最高管理員忘記密碼：把機器碼給開發端 → 開發端寄來重設檔 → 在這裡匯入並設定新密碼。"""
+    """最高管理員忘記密碼：
+    1. 用救援碼自己重設（建立最高管理員時抄下的那組）
+    2. 救援碼也遺失：把機器碼給開發者 → 開發者寄來重設檔 → 在這裡匯入並設定新密碼
+    """
 
     def __init__(self, conn, parent=None):
         super().__init__(parent)
+        from PySide6.QtWidgets import QTabWidget, QWidget
         from scs import license as lic
         self.conn = conn
         self.setWindowTitle("重設最高管理員密碼")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(500)
         lay = QVBoxLayout(self)
-        t = QLabel("1. 把下面的「本機機器碼」提供給開發端，開發端會寄一份「重設檔」給你（3 天內有效、只能用一次）。\n"
-                   "2. 選擇重設檔並設定新密碼。")
+        tabs = QTabWidget()
+        lay.addWidget(tabs)
+
+        # ----- 救援碼 -----
+        w = QWidget()
+        v = QVBoxLayout(w)
+        t = QLabel("輸入建立最高管理員時抄下的「救援碼」，再設定新密碼。\n"
+                   "用過的救援碼會作廢，系統會馬上給您一組新的救援碼。")
         t.setWordWrap(True)
-        lay.addWidget(t)
+        v.addWidget(t)
+        f = QFormLayout()
+        self.code = QLineEdit()
+        self.code.setPlaceholderText("例如 ABCDE-FGH23-JKLMN-PQRS4")
+        self.r1, self.r2 = QLineEdit(), QLineEdit()
+        for x in (self.r1, self.r2):
+            x.setEchoMode(QLineEdit.Password)
+        f.addRow("救援碼", self.code)
+        f.addRow("新密碼（至少 8 字）", self.r1)
+        f.addRow("再輸入一次", self.r2)
+        v.addLayout(f)
+        b = QPushButton("用救援碼重設密碼")
+        b.setProperty("kind", "primary")
+        b.clicked.connect(self.apply_code)
+        v.addWidget(b)
+        v.addStretch()
+        tabs.addTab(w, "用救援碼（自己重設）")
+
+        # ----- 開發者重設檔 -----
+        w = QWidget()
+        v = QVBoxLayout(w)
+        t = QLabel("救援碼也遺失時：\n1. 把下面的「本機機器碼」提供給開發者，開發者會寄一份「重設檔」給你（3 天內有效、只能用一次）。\n"
+                   "2. 選擇重設檔並設定新密碼。\n（開發者停止更新維護後，不一定能提供重設檔。）")
+        t.setWordWrap(True)
+        v.addWidget(t)
         mid = QLineEdit(lic.machine_id())
         mid.setReadOnly(True)
-        lay.addWidget(mid)
+        v.addWidget(mid)
         form = QFormLayout()
         self.file = QLineEdit()
         self.file.setReadOnly(True)
@@ -77,21 +111,41 @@ class RootResetDialog(QDialog):
         pick.setAutoDefault(False)
         pick.clicked.connect(self.pick)
         self.pw1, self.pw2 = QLineEdit(), QLineEdit()
-        for w in (self.pw1, self.pw2):
-            w.setEchoMode(QLineEdit.Password)
+        for x in (self.pw1, self.pw2):
+            x.setEchoMode(QLineEdit.Password)
         form.addRow(pick, self.file)
         form.addRow("新密碼（至少 8 字）", self.pw1)
         form.addRow("再輸入一次", self.pw2)
-        lay.addLayout(form)
+        v.addLayout(form)
+        ok = QPushButton("用重設檔重設密碼")
+        ok.setProperty("kind", "primary")
+        ok.clicked.connect(self.apply)
+        v.addWidget(ok)
+        v.addStretch()
+        tabs.addTab(w, "用開發者重設檔")
+
+        n = QLabel("重設後，以前加密的報表 PDF 仍要用當時的密碼打開。")
+        n.setObjectName("muted")
+        n.setWordWrap(True)
+        lay.addWidget(n)
         self.msg = QLabel("")
         self.msg.setStyleSheet("color:#c0392b;")
         self.msg.setWordWrap(True)
         lay.addWidget(self.msg)
-        ok = QPushButton("重設密碼")
-        ok.setProperty("kind", "primary")
-        ok.setDefault(True)
-        ok.clicked.connect(self.apply)
-        lay.addWidget(ok)
+
+    def apply_code(self):
+        from scs import rescue
+        from ui.rescue_dialog import RescueCodeDialog
+        if self.r1.text() != self.r2.text():
+            self.msg.setText("兩次輸入的新密碼不一樣")
+            return
+        try:
+            new_code = rescue.reset_with_code(self.conn, self.code.text(), self.r1.text())
+        except SCSError as e:
+            self.msg.setText(str(e))
+            return
+        RescueCodeDialog(new_code, self, "密碼已重設。剛才的救援碼已經作廢，這是新的救援碼：").exec()
+        self.accept()
 
     def pick(self):
         from pathlib import Path
@@ -122,7 +176,7 @@ class SetupAdminDialog(QDialog):
 
     def __init__(self, conn, parent=None):
         super().__init__(parent)
-        self.conn, self.user_id = conn, None
+        self.conn, self.user_id, self.rescue_code = conn, None, None
         self.setWindowTitle("首次設定 — 建立最高管理員")
         self.setMinimumWidth(420)
         lay = QVBoxLayout(self)
@@ -153,6 +207,8 @@ class SetupAdminDialog(QDialog):
         try:
             self.user_id = auth.create_admin(self.conn, self.user.text(),
                                              self.name.text().strip() or self.user.text(), self.pw.text())
+            from scs import rescue
+            self.rescue_code = rescue.issue(self.conn, self.user_id)
         except SCSError as e:
             self.msg.setText(str(e))
             return

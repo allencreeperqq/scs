@@ -1,4 +1,4 @@
-"""v0.8：授權使用契約、停止授權＝停止更新維護、報表密碼＝最高管理員密碼、線上更新。"""
+"""v0.8：授權使用契約、開發者停止更新維護（仍可使用）、報表密碼＝最高管理員密碼、線上更新、救援碼、時間鎖定自行解除。"""
 import hashlib
 import http.server
 import json
@@ -151,9 +151,11 @@ class TestAgreement(Base):
             agreement.VERSION = orig
 
     def test_text_mentions_key_terms(self):
-        for words in ("該軟體已經停止更新維護", "該軟體之開發人員已經停止授權更新", "最高管理員之登入密碼加密",
-                      "不會上傳任何門市資料", "GitHub"):
+        for words in (lic.ENDED_MESSAGE, "最高管理員之登入密碼加密", "救援碼", "維護狀態清單",
+                      "不會上傳任何門市資料", "GitHub", "「設定」頁面下載安裝"):
             self.assertIn(words, agreement.TEXT)
+        doc = Path(__file__).resolve().parent.parent / "docs" / "授權使用契約.md"
+        self.assertEqual(doc.read_text(encoding="utf-8"), agreement.TEXT)      # 程式內與文件一致
 
 
 @unittest.skipIf(QApplication is None, "未安裝 PySide6")
@@ -331,13 +333,13 @@ class TestEndedLicenseUi(Base):
         later = self.revoke()
         with mock.patch("scs.clock.now", return_value=later):
             page.refresh()
-            self.assertEqual(page.ended_label.text(), lic.ENDED_FOOTER)
+            self.assertEqual(page.ended_label.text(), "開發者已經停止更新維護該系統，本軟體仍可正常使用")
             self.assertTrue(page.ended_label.isVisibleTo(page))
-            self.assertIn(lic.ENDED_FOOTER, page.up_label.text())
+            self.assertIn("開發者已經停止更新維護該系統", page.up_label.text())
             self.assertFalse(page.up_check.isEnabled())
             with mock.patch.object(alerts, "error") as err:
                 self.assertFalse(update_install.can_install(page, self.conn, self.admin))
-            self.assertIn(lic.ENDED_FOOTER, str(err.call_args))
+            self.assertIn("開發者已經停止更新維護該系統", str(err.call_args))
             # 全部功能照常
             self.assertFalse(guard.status(self.conn).read_only_for(self.staff))
 
@@ -352,7 +354,8 @@ class TestEndedLicenseUi(Base):
             w.update_status()
             self.app.processEvents()
             self.assertEqual(notice.call_count, 1)
-            self.assertEqual(notice.call_args[0][1], "該軟體已經停止更新維護")
+            self.assertEqual(notice.call_args[0][1], "開發者已經停止更新維護該系統")
+            self.assertIn("本軟體仍可正常使用", notice.call_args[0][2])
             self.assertFalse(w.banner.isVisibleTo(w))           # 不是唯讀模式
             w.close()
 
@@ -366,6 +369,7 @@ class TestEndedLicenseUi(Base):
         self.assertIn("9.9.0", page.up_label.text())
         self.assertTrue(page.up_install.isVisibleTo(page))
         self.assertTrue(page.up_install.isEnabled())
+        agreement.accept(self.conn, self.admin.user_id, now=T0)
         staff_page = SettingsPage(self.conn, lambda: self.staff)     # 老闆出差時職員也能更新、回復
         for b in (staff_page.up_install, staff_page.up_file, staff_page.up_back):
             self.assertTrue(b.isEnabled())
@@ -376,6 +380,96 @@ class TestEndedLicenseUi(Base):
                 mock.patch("sys.scs_runtime", 1, create=True):
             from ui import update_install
             self.assertTrue(update_install.can_install(staff_page, self.conn, self.staff))
+
+
+class TestContractDrivenRules(Base):
+    """契約內容與程式行為一致：救援碼、改版不同意仍可使用、停止維護的授權檔可匯入、時間鎖定可自行解除。"""
+
+    def test_rescue_code_resets_root_password_once(self):
+        from scs import rescue
+        from scs.errors import AuthError, ValidationError
+        self.assertFalse(rescue.has_code(self.conn))
+        code = rescue.issue(self.conn, self.admin.user_id, now=T0)
+        self.assertRegex(code, r"^[A-Z2-9]{5}(-[A-Z2-9]{5}){3}$")
+        self.assertNotIn(code, "\n".join(self.conn.iterdump()))           # 只存雜湊
+        with self.assertRaises(AuthError):
+            rescue.reset_with_code(self.conn, "AAAAA-AAAAA-AAAAA-AAAAA", "new-root-pass-1", now=T0)
+        with self.assertRaises(ValidationError):                            # 新密碼太短：不會用掉救援碼
+            rescue.reset_with_code(self.conn, code, "short", now=T0)
+        later = T0 + timedelta(minutes=1)
+        new = rescue.reset_with_code(self.conn, code.lower().replace("-", " "), "new-root-pass-1", now=later)
+        self.assertNotEqual(new, code)
+        auth.login(self.conn, "boss", "new-root-pass-1", now=later)
+        self.assertTrue(pdfcrypt.keys_match(report_lock.keys(self.conn), "new-root-pass-1"))   # 報表改用新密碼
+        with self.assertRaises(AuthError):                                  # 舊救援碼作廢
+            rescue.reset_with_code(self.conn, code, "another-pass-2", now=later)
+        rescue.reset_with_code(self.conn, new, "another-pass-2", now=later)
+        with self.assertRaises(PermissionDenied):
+            rescue.regenerate(self.conn, self.staff, STAFF_PW, now=later)
+
+    def test_rescue_code_brute_force_waits(self):
+        from scs import rescue
+        from scs.errors import AuthError
+        code = rescue.issue(self.conn, self.admin.user_id, now=T0)
+        for _ in range(rescue.FREE_TRIES):
+            with self.assertRaises(AuthError):
+                rescue.reset_with_code(self.conn, "WRONG-WRONG-WRONG-WRONG", "new-root-pass-1", now=T0)
+        with self.assertRaises(AuthError) as cm:          # 正確的也要等
+            rescue.reset_with_code(self.conn, code, "new-root-pass-1", now=T0)
+        self.assertIn("之後再試", str(cm.exception))
+        rescue.reset_with_code(self.conn, code, "new-root-pass-1", now=T0 + timedelta(minutes=2))
+
+    def test_revised_contract_decline_keeps_working_but_blocks_updates(self):
+        from unittest import mock
+        _qt()
+        from ui import agreement_dialog, alerts, update_install
+        agreement.accept(self.conn, self.admin.user_id, now=T0)
+        orig = agreement.VERSION
+        try:
+            agreement.VERSION = "2099-01-01"
+            with mock.patch.object(agreement_dialog.AgreementDialog, "exec", return_value=0):
+                self.assertTrue(agreement_dialog.ensure_accepted(self.conn, self.admin.user_id))    # 改版不同意：照常使用
+            with mock.patch.object(alerts, "error") as err, mock.patch("sys.scs_runtime", 1, create=True):
+                self.assertFalse(update_install.can_install(None, self.conn, self.staff))
+            self.assertIn("契約第九條", str(err.call_args))
+            self.conn.execute("DELETE FROM settings WHERE key = ?", (agreement.SETTING,))
+            with mock.patch.object(agreement_dialog.AgreementDialog, "exec", return_value=0):
+                self.assertFalse(agreement_dialog.ensure_accepted(self.conn, self.admin.user_id))   # 第一次不同意：關閉
+        finally:
+            agreement.VERSION = orig
+
+    def test_license_marked_ended_can_still_be_imported(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        reg = Registry(Path(tmp.name) / "r.json")
+        from tools.license_tool import issue_license
+        blob, p = issue_license(self.key, reg, "測試教室", now=T0)
+        set_revoked(reg, p["license_id"], True)
+        lic.apply_revocation_list(self.conn, build_crl(self.key, reg, now=T0)[0], now=T0)
+        lic.import_license(self.conn, self.admin, blob, now=T0)            # 重灌後重新匯入
+        st = lic.check(self.conn, T0)
+        self.assertTrue(st.ended and st.usable)
+
+    def test_clock_rollback_self_unlock(self):
+        from scs.errors import AuthError, ValidationError
+        future = datetime(2027, 6, 1, 9, 0)                  # 電腦曾被設成未來
+        with db.transaction(self.conn):
+            audit.log(self.conn, self.staff.user_id, "x", now=future)
+        lic.check(self.conn, future)
+        today = T0 + timedelta(hours=1)
+        self.assertEqual(lic.check(self.conn, today).state, lic.CLOCK_ROLLBACK)
+        self.assertTrue(guard.status(self.conn, today).read_only_for(self.admin))
+        self.assertIn("解除鎖定", lic.check(self.conn, today).message)
+        with self.assertRaises(PermissionDenied):
+            lic.unlock_clock(self.conn, self.staff, STAFF_PW, now=today)
+        with self.assertRaises(AuthError):
+            lic.unlock_clock(self.conn, self.admin, "wrong", now=today)
+        lic.unlock_clock(self.conn, self.admin, ADMIN_PW, now=today)
+        self.assertTrue(lic.check(self.conn, today + timedelta(minutes=1)).ok)
+        with self.assertRaises(ValidationError):            # 已經沒有鎖定
+            lic.unlock_clock(self.conn, self.admin, ADMIN_PW, now=today + timedelta(minutes=2))
+        # 解除之後真的把時間調回，仍會被偵測
+        self.assertEqual(lic.check(self.conn, today - timedelta(days=3)).state, lic.CLOCK_ROLLBACK)
 
 
 if __name__ == "__main__":

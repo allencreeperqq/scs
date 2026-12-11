@@ -91,7 +91,7 @@ class TestLicenseToolHelpers(unittest.TestCase):
         lic["expires_on"] = "2026-11-30"
         self.assertEqual(status_of(lic, today)[0], "已過期")
         lic.update(revoked=True, revoked_at="2026-12-01 10:00:00")
-        self.assertEqual(status_of(lic, today)[0], "已撤銷")
+        self.assertEqual(status_of(lic, today)[0], "已停止維護")
 
 
 @unittest.skipIf(QApplication is None, "未安裝 PySide6")
