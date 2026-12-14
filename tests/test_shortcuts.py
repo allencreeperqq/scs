@@ -48,7 +48,7 @@ class TestShortcutFix(unittest.TestCase):
 
     def test_script_covers_old_names_and_only_our_exe(self):
         self.assertIn("DreamON Class system", shortcuts.OLD_NAMES)
-        self.assertIn("-ine $exe", shortcuts.PS_SCRIPT)                       # 只動目標是這個 SCS.exe 的捷徑
+        self.assertIn("$exes -notcontains $l.TargetPath", shortcuts.PS_SCRIPT)   # 只動目標是這個 SCS.exe 的捷徑
         self.assertIn("IconLocation", shortcuts.PS_SCRIPT)
 
     def test_not_frozen_does_nothing(self):

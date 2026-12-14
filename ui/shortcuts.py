@@ -24,7 +24,7 @@ STAMP = "applied.txt"
 PS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 $sh = New-Object -ComObject WScript.Shell
-$exe = $env:SSMC_EXE; $ico = $env:SSMC_ICO; $new = $env:SSMC_NEW
+$exes = $env:SSMC_EXE -split '\|'; $ico = $env:SSMC_ICO; $new = $env:SSMC_NEW
 $olds = $env:SSMC_OLDS -split '\|'
 $desk = if ($env:SSMC_DESK) { $env:SSMC_DESK } else { [Environment]::GetFolderPath('Desktop') }
 $progs = if ($env:SSMC_PROGS) { $env:SSMC_PROGS } else { [Environment]::GetFolderPath('Programs') }
@@ -43,7 +43,7 @@ foreach ($d in @($desk, $newDir)) {
     Copy-Item -LiteralPath $f.FullName -Destination $tmp
     try {
       $l = $sh.CreateShortcut($tmp)
-      if ($l.TargetPath -ine $exe) { continue }
+      if ($exes -notcontains $l.TargetPath) { continue }
       $l.IconLocation = "$ico,0"
       $l.Save()
       Copy-Item -LiteralPath $tmp -Destination $f.FullName -Force
@@ -90,7 +90,12 @@ def prepare_icon(target, ico):
 
 def run_powershell(exe, ico, app_name, extra_env=None):
     """extra_env：SSMC_DESK／SSMC_PROGS 可指定桌面與「程式集」資料夾（自動測試用）。"""
-    env = dict(os.environ, SSMC_EXE=str(exe), SSMC_ICO=str(ico), SSMC_NEW=app_name, SSMC_OLDS="|".join(OLD_NAMES),
+    exes = {str(exe)}
+    try:
+        exes.add(str(Path(exe).resolve()))       # 短檔名（RUNNER~1）與長檔名都算同一個程式
+    except OSError:
+        pass
+    env = dict(os.environ, SSMC_EXE="|".join(sorted(exes)), SSMC_ICO=str(ico), SSMC_NEW=app_name, SSMC_OLDS="|".join(OLD_NAMES),
                **(extra_env or {}))
     r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-Command", PS_SCRIPT], env=env, capture_output=True, text=True, timeout=60,
