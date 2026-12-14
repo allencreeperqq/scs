@@ -9,12 +9,18 @@ class LoginDialog(QDialog):
         super().__init__(parent)
         self.conn, self.session = conn, None
         import scs
-        self.setWindowTitle(f"{scs.APP_NAME} — {title}")
+        from scs import license as lic
+        store = lic.store_name(conn)
+        self.setWindowTitle((f"{store}｜" if store else "") + f"{scs.APP_SHORT} — {title}")
         self.setMinimumWidth(380)
         lay = QVBoxLayout(self)
-        h = QLabel(scs.APP_NAME)
+        h = QLabel(store or scs.APP_NAME)
         h.setObjectName("h1")
         lay.addWidget(h)
+        if store:
+            sub = QLabel(f"{scs.APP_NAME}（{scs.APP_SHORT}）")
+            sub.setObjectName("muted")
+            lay.addWidget(sub)
         if hint:
             m = QLabel(hint)
             m.setObjectName("muted")
@@ -61,7 +67,7 @@ class LoginDialog(QDialog):
 
 class RootResetDialog(QDialog):
     """最高管理員忘記密碼：用建立最高管理員時抄下的救援碼自己重設。
-    救援碼也遺失：請開發者協助，用開發者備援帳號（帳號 dreamon＋備援金鑰）修改帳號密碼。
+    救援碼也遺失：請開發者協助，用開發者備援帳號（帳號 ssmc＋備援金鑰）修改帳號密碼。
     """
 
     def __init__(self, conn, parent=None):
@@ -255,14 +261,21 @@ class SetupAdminDialog(QDialog):
         self.setWindowTitle("首次設定 — 建立最高管理員")
         self.setMinimumWidth(420)
         lay = QVBoxLayout(self)
-        t = QLabel("第一次使用：請建立最高管理員帳號。\n系統只允許一個最高管理員，負責帳號管理、授權、稽核紀錄。")
+        t = QLabel("第一次使用：請輸入開發者給的門市名稱與授權金鑰，並建立最高管理員帳號。\n"
+                   "門市名稱會顯示在視窗標題與報表上。系統只允許一個最高管理員，負責帳號管理、授權、稽核紀錄。")
         t.setWordWrap(True)
         lay.addWidget(t)
         form = QFormLayout()
+        self.store, self.key = QLineEdit(), QLineEdit()
+        self.store.setPlaceholderText("和開發者登記的名稱一樣")
+        self.key.setPlaceholderText("整串複製貼上，例如 GAAAA-AB2CD-……")
+        self.key.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace;")
+        form.addRow("門市名稱", self.store)
+        form.addRow("授權金鑰", self.key)
         self.user, self.name, self.pw, self.pw2 = QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit()
         for w in (self.pw, self.pw2):
             w.setEchoMode(QLineEdit.Password)
-        form.addRow("帳號", self.user)
+        form.addRow("最高管理員帳號", self.user)
         form.addRow("顯示名稱", self.name)
         form.addRow("密碼（至少 8 字）", self.pw)
         form.addRow("再次輸入密碼", self.pw2)
@@ -276,14 +289,27 @@ class SetupAdminDialog(QDialog):
         lay.addWidget(b)
 
     def create(self):
+        from scs import license as lic
         if self.pw.text() != self.pw2.text():
             self.msg.setText("兩次密碼不一致")
             return
+        key = self.key.text().strip()
         try:
+            if key:
+                lic.verify_license_key(key, self.store.text())       # 先確認名稱＋金鑰對得上，再建立帳號
+            else:
+                from PySide6.QtWidgets import QMessageBox
+                if QMessageBox.question(self, "沒有授權金鑰",
+                                        "沒有輸入授權金鑰，系統會是唯讀模式（只能檢視、匯出）。\n"
+                                        "之後可以由最高管理員到「系統管理 → 授權」輸入。\n\n確定先不輸入？"
+                                        ) != QMessageBox.Yes:
+                    return
             self.user_id = auth.create_admin(self.conn, self.user.text(),
                                              self.name.text().strip() or self.user.text(), self.pw.text())
             from scs import rescue
             self.rescue_code = rescue.issue(self.conn, self.user_id)
+            if key:
+                lic.activate_license_key(self.conn, self.user_id, key, self.store.text())
         except SCSError as e:
             self.msg.setText(str(e))
             return

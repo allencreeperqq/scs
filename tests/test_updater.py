@@ -49,7 +49,7 @@ class UpdaterBase(unittest.TestCase):
 
     def package(self, version, min_runtime=1, key=None, marker=""):
         src = self.make_code(self.tmp / f"src-{version}-{min_runtime}", version, marker)
-        out = self.tmp / f"DreamON-Update-{version}.scsupd"
+        out = self.tmp / f"SSMC-Update-{version}.scsupd"
         updater.build_package(src, out, key or self.key, min_runtime, notes=f"版本 {version}")
         return out
 

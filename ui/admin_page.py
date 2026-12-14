@@ -189,12 +189,18 @@ class AdminPage(QWidget):
         self.lic_label = QLabel()
         self.lic_label.setWordWrap(True)
         v.addWidget(self.lic_label)
-        v.addWidget(QLabel("本機機器碼：把它傳給開發者，開發者會給你一串「授權金鑰」，貼在下面按「啟用授權」："))
-        from ui.machine_code import MachineCodeRow
-        v.addWidget(MachineCodeRow(self))
+        v.addWidget(QLabel("輸入開發者給的「門市名稱」與「授權金鑰」，按「啟用授權」。"
+                           "授權永久有效、不綁電腦：換電腦或重灌後輸入同一組即可。"))
+        nrow = QHBoxLayout()
+        nrow.addWidget(QLabel("門市名稱"))
+        self.store_edit = QLineEdit()
+        self.store_edit.setPlaceholderText("和開發者登記的名稱一樣，例如：某某音樂教室 本店")
+        nrow.addWidget(self.store_edit)
+        v.addLayout(nrow)
         krow = QHBoxLayout()
+        krow.addWidget(QLabel("授權金鑰"))
         self.key_edit = QLineEdit()
-        self.key_edit.setPlaceholderText("貼上授權金鑰，例如 BAAAA-AB2CD-……（整串複製貼上即可）")
+        self.key_edit.setPlaceholderText("貼上授權金鑰，例如 GAAAA-AB2CD-……（整串複製貼上即可）")
         self.key_edit.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace;")
         krow.addWidget(self.key_edit)
         b = QPushButton("啟用授權")
@@ -250,7 +256,7 @@ class AdminPage(QWidget):
         urow.addWidget(rb)
         urow.addStretch()
         uv.addLayout(urow)
-        un = QLabel("一般請到「設定 → 程式更新」直接下載安裝；沒有網路時，可以把「DreamON-Update-版本.scsupd」"
+        un = QLabel("一般請到「設定 → 程式更新」直接下載安裝；沒有網路時，可以把「SSMC-Update-版本.scsupd」"
                     "帶到這台電腦，在這裡匯入。更新前會自動備份資料庫；只接受開發端簽章的更新包。"
                     "若更新需要新版執行環境，會提示改用完整安裝檔。開發者停止更新維護後不能再更新。")
         un.setObjectName("muted")
@@ -450,7 +456,10 @@ class AdminPage(QWidget):
                else st.license.message)
         self.lic_label.setText(f"<b>{msg}</b><br/>授權編號：{p.get('license_id', '—')}　"
                                f"授權期限：{st.license.expiry_text if p else '—'}"
+                               + (f"　門市名稱：<b>{p['store_name']}</b>" if p.get("store_name") else "")
                                + (f"　客戶：{p['customer']}" if p.get("customer") else ""))
+        if p.get("store_name") and not self.store_edit.text():
+            self.store_edit.setText(p["store_name"])
         from scs import rescue
         ri = rescue.info(self.conn)
         self.rescue_label.setText(f"最高管理員救援碼：{'已於 ' + ri['created_at'][:16] + ' 產生' if ri else '尚未產生（最高管理員登入時會產生）'}")
@@ -477,9 +486,12 @@ class AdminPage(QWidget):
         if not key:
             alerts.error(self, "請先貼上開發者給的授權金鑰")
             return
-        if alerts.run(self, lic.import_license_key, self.conn, self.get_session(), key, success="授權已啟用")[0]:
+        if alerts.run(self, lic.import_license_key, self.conn, self.get_session(), key, self.store_edit.text(),
+                      success="授權已啟用")[0]:
             self.key_edit.clear()
             self.load_license()
+            if hasattr(self.window(), "refresh_title"):
+                self.window().refresh_title()
 
     def check_crl(self):
         f = self.window().fetcher if hasattr(self.window(), "fetcher") else None

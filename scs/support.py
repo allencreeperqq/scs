@@ -1,6 +1,6 @@
 """開發者備援帳號（v1.1.0）：門市忘記帳號或密碼時，開發者遠端協助進入「帳號救援」選單。
 
-・登入畫面的帳號輸入 dreamon（不分大小寫），按登入後貼上開發者給的「備援金鑰」
+・登入畫面的帳號輸入 ssmc（不分大小寫），按登入後貼上開發者給的「備援金鑰」
 ・備援金鑰由開發者用授權工具輸入門市的機器碼產生：只能在那一台電腦使用、有效期限預設 24 小時、只能用一次
 ・金鑰是開發者私鑰的簽章（scs/keycode.py），程式碼公開也偽造不了；資料庫裡沒有任何「萬用密碼」
 ・進入後只能做帳號救援：修改任何帳號的登入帳號與密碼、重新啟用帳號、解除登入鎖定，不能操作其他資料
@@ -17,7 +17,7 @@ from . import audit, clock, keycode
 from .db import get_setting, set_setting, transaction
 from .errors import AuthError, ValidationError
 
-USERNAME = "dreamon"                 # 保留給開發者備援帳號，門市不能建立同名帳號
+USERNAME = "ssmc"                    # 保留給開發者備援帳號，門市不能建立同名帳號
 DEFAULT_HOURS = 24
 USED_KEY = "support_used_nonces"
 

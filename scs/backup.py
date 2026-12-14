@@ -73,6 +73,10 @@ def daily_due(conn, now=None):
     return daily_dir(conn) is not None and (not last or last[:10] < now.date().isoformat())
 
 
+EXTRA_DIRNAME = "SSMC備份"              # 第二備份位置（隨身碟等）裡的資料夾
+LEGACY_EXTRA_DIRNAME = "DreamON備份"    # v1.1.0 以前的名稱：還原時仍會列出
+
+
 def run_daily(conn, keep=30, extra_dir="", now=None):
     """每日自動備份；回傳 (主要備份檔, 第二位置錯誤訊息或 None)。"""
     now = now or clock.now()
@@ -82,7 +86,7 @@ def run_daily(conn, keep=30, extra_dir="", now=None):
     if extra_dir:
         from . import backup_crypto
         try:
-            target = Path(extra_dir) / "DreamON備份"
+            target = Path(extra_dir) / EXTRA_DIRNAME
             target.mkdir(parents=True, exist_ok=True)
             if backup_crypto.can_encrypt(conn):        # 隨身碟最容易遺失：放加密檔（審查 S4）
                 backup_crypto.encrypt_file(conn, path, target / (path.name + backup_crypto.SUFFIX))
@@ -113,9 +117,10 @@ def list_backups(conn, extra_dir=""):
     files = []
     if root and root.exists():
         files += [p for p in root.rglob("*.db") if p.is_file()]
-    if extra_dir and (Path(extra_dir) / "DreamON備份").exists():
-        files += list((Path(extra_dir) / "DreamON備份").glob("*.db"))
-        files += list((Path(extra_dir) / "DreamON備份").glob("*.db.enc"))
+    for name in (EXTRA_DIRNAME, LEGACY_EXTRA_DIRNAME) if extra_dir else ():
+        d = Path(extra_dir) / name
+        if d.exists():
+            files += list(d.glob("*.db")) + list(d.glob("*.db.enc"))
     files = sorted(set(files), key=lambda p: p.stat().st_mtime, reverse=True)
     return [(p, p.stat().st_size) for p in files]
 

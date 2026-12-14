@@ -5,9 +5,9 @@
   python tools/publish_update.py --notes "修正某某問題" --publish  # 產生後發布到更新儲存庫的 Releases
 
 會產生：
-  dist/DreamON-Update-<版本>.scsupd   程式更新包（開發端簽章）
+  dist/SSMC-Update-<版本>.scsupd   程式更新包（開發端簽章）
   dist/update.txt                     更新資訊（開發端簽章；門市程式讀 Releases「最新版」的這個檔案）
---publish 時另外把完整安裝檔 DreamON-Setup-<版本>.exe 一起放上去：本機 dist/ 沒有的話，
+--publish 時另外把完整安裝檔 SSMC-Setup-<版本>.exe 一起放上去：本機 dist/ 沒有的話，
 會從原始碼儲存庫（私人）該版本的 Release 下載（CI 建好的那份）。
 
 更新儲存庫（scs/update_feed.py 的 UPDATE_REPO）是公開的、只放發布檔案，和授權用的 dreamon-license 分開。
@@ -33,7 +33,7 @@ def build(key, notes, installer=None, out_dir=ROOT / "dist"):
     version = updater.version_of_code(ROOT)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    pkg = out_dir / f"DreamON-Update-{version}{updater.SUFFIX}"
+    pkg = out_dir / f"SSMC-Update-{version}{updater.SUFFIX}"
     updater.build_package(ROOT, pkg, key, runtime_version(), notes)
     inst_sha = hashlib.sha256(Path(installer).read_bytes()).hexdigest() if installer else None
     payload = update_feed.make_feed(version, notes, runtime_version(), pkg,
@@ -46,7 +46,7 @@ def build(key, notes, installer=None, out_dir=ROOT / "dist"):
 
 
 def fetch_installer(version, out_dir):
-    path = Path(out_dir) / f"DreamON-Setup-{version}.exe"
+    path = Path(out_dir) / f"SSMC-Setup-{version}.exe"
     if not path.exists():
         print(f"從 {SOURCE_REPO} 的 v{version} 下載完整安裝檔…")
         subprocess.run(["gh", "release", "download", f"v{version}", "--repo", SOURCE_REPO,
@@ -72,10 +72,10 @@ def main():
     if not a.publish:
         return
     files = [str(pkg), str(feed)] + ([str(installer)] if installer else [])
-    body = (f"{a.notes}\n\n**已安裝 DreamON Class system**：在「設定 → 程式更新」按「下載並安裝更新」即可。\n"
-            f"**第一次安裝**：下載 `DreamON-Setup-{version}.exe` 執行安裝（不需要系統管理員權限）。")
+    body = (f"{a.notes}\n\n**已安裝 Student system of Music center（SSMC）或舊名 DreamON Class system**：在「設定 → 程式更新」按「下載並安裝更新」即可。\n"
+            f"**第一次安裝**：下載 `SSMC-Setup-{version}.exe` 執行安裝（不需要系統管理員權限）。")
     subprocess.run(["gh", "release", "create", f"v{version}", "--repo", update_feed.UPDATE_REPO,
-                    "--title", f"DreamON Class system {version}", "--notes", body, "--latest"] + files, check=True)
+                    "--title", f"Student system of Music center (SSMC) {version}", "--notes", body, "--latest"] + files, check=True)
     print(f"已發布：https://github.com/{update_feed.UPDATE_REPO}/releases/tag/v{version}")
 
 

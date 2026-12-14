@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import audit, clock, secretstore
 
-REG_PATH = r"Software\DreamON\Anchors"
+REG_PATH = r"Software\DreamON\Anchors"   # 舊名稱留著不改：改了會讀不到既有的時間錨點
 STORE_FILE = None            # 非 Windows：anchors.json 的位置（None = ~/.local/share/scs/anchors.json；測試可改）
 TAIL_VERIFY = 5000
 

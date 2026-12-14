@@ -23,7 +23,7 @@ DOWNLOAD_TIMEOUT_MS = 120_000
 
 def _request(url, timeout):
     req = QNetworkRequest(QUrl(url))
-    req.setHeader(QNetworkRequest.UserAgentHeader, "DreamON")
+    req.setHeader(QNetworkRequest.UserAgentHeader, "SSMC")
     req.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.NoLessSafeRedirectPolicy)
     req.setTransferTimeout(timeout)
     return req

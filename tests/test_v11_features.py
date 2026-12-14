@@ -8,7 +8,7 @@ from scs import audit, auth, keycode, support
 from scs.errors import AuthError, PermissionDenied, ValidationError
 from scs.reports import data, render
 from scs.services import payments
-from tests.helpers import ADMIN_PW, STAFF_PW, T0, Base, make_key
+from tests.helpers import ADMIN_PW, STAFF_PW, STORE, T0, Base, make_key, make_store_key
 
 ME = "abcd1234abcd1234"
 
@@ -37,6 +37,62 @@ class TestKeyFormat(Base):
         self.assertTrue(st.ok)
         self.assertEqual(st.payload["license_id"], "K-000001")
         self.assertIn("永久", st.expiry_text)
+
+
+class TestStoreKey(Base):
+    """v1.1.1：授權金鑰綁門市名稱、不綁電腦。"""
+
+    def test_store_key_any_machine_and_name_tolerance(self):
+        k = make_store_key(self.key, "Allegro 音樂教室  本店", serial=7)
+        for typed in ("Allegro 音樂教室 本店", "  ａｌｌｅｇｒｏ　音樂教室   本店 ", "ALLEGRO 音樂教室 本店"):
+            lid, name = lic.verify_license_key(k, typed, this_machine="ffff0000ffff0000")
+            self.assertEqual(lid, "K-000007")
+        lic.import_license_key(self.conn, self.admin, k, "Allegro 音樂教室 本店", now=T0)
+        self.assertEqual(lic.store_name(self.conn), "Allegro 音樂教室 本店")
+        st = lic.check(self.conn, T0, this_machine="1234123412341234")      # 換電腦也有效
+        self.assertTrue(st.ok)
+        self.assertEqual(st.payload["store_name"], "Allegro 音樂教室 本店")
+
+    def test_wrong_name_rejected(self):
+        k = make_store_key(self.key, "甲音樂教室")
+        with self.assertRaisesRegex(ValidationError, "對不上"):
+            lic.import_license_key(self.conn, self.admin, k, "乙音樂教室", now=T0)
+        with self.assertRaisesRegex(ValidationError, "門市名稱"):
+            lic.import_license_key(self.conn, self.admin, k, "  ", now=T0)
+        with self.assertRaisesRegex(ValidationError, "對不上"):                  # 別人的私鑰
+            lic.import_license_key(self.conn, self.admin, make_store_key(Ed25519PrivateKey.generate(), "甲音樂教室"),
+                                   "甲音樂教室", now=T0)
+        self.assertEqual(lic.store_name(self.conn), STORE)                    # 原本的授權不受影響
+        from scs.db import set_setting
+        set_setting(self.conn, "store_name", "乙音樂教室")                     # 直接竄改資料庫裡的名稱
+        self.assertEqual(lic.check(self.conn, T0).state, lic.WRONG_MACHINE)
+
+    def test_machine_key_and_store_key_not_interchangeable(self):
+        from scs import keycode
+        store_k = make_store_key(self.key, ME)              # 把機器碼當門市名稱也不能拿來當機器金鑰
+        self.assertIsNone(keycode.verify(lic.PUBLIC_KEY_B64, store_k, keycode.LICENSE, ME))
+        with self.assertRaises(ValidationError):
+            lic.import_license_key(self.conn, self.admin, make_key(self.key, 2, ME), ME, now=T0,
+                                   this_machine="ffff0000ffff0000")
+
+    def test_setup_activation_and_tool(self):
+        from tools.license_tool import Registry, issue_key
+        import tempfile, pathlib
+        reg = Registry(pathlib.Path(tempfile.mkdtemp()) / "registry.json")
+        k, entry = issue_key(self.key, reg, "  新店  ", now=T0)
+        self.assertEqual((entry["customer"], entry["kind"], entry["machine"]), ("新店", "store", None))
+        lic.activate_license_key(self.conn, self.admin.user_id, k, "新店", now=T0)
+        self.assertEqual(lic.store_name(self.conn), "新店")
+        summ = [r["summary"] for r in audit.monthly_summary(self.conn, 2026, 12)]
+        self.assertFalse([x for x in summ if "新店" in x])       # 最高管理員的操作不列入月報摘要（稽核紀錄有）
+        self.assertTrue(self.conn.execute("SELECT 1 FROM audit_logs WHERE action = 'license.key_import' "
+                                          "AND summary LIKE '%門市「新店」%'").fetchone())
+
+    def test_store_name_on_reports(self):
+        rep = data.monthly_report(self.conn, 2026, 12, now=T0)
+        self.assertIn(STORE, render.monthly_html(rep))
+        w = data.teacher_week(self.conn, self.teacher, T0.date(), today=T0.date())
+        self.assertIn(STORE, render.week_html(w))
 
 
 class TestSupportAccount(Base):
@@ -76,10 +132,10 @@ class TestSupportAccount(Base):
 
     def test_reserved_username(self):
         with self.assertRaisesRegex(ValidationError, "保留"):
-            auth.create_staff(self.conn, self.admin, "DreamON", "冒充", "password123", now=T0)
+            auth.create_staff(self.conn, self.admin, "SSMC", "冒充", "password123", now=T0)
         g = support.unlock(self.conn, self.skey(), now=T0, this_machine=ME)
         with self.assertRaisesRegex(ValidationError, "保留"):
-            support.update_account(self.conn, g, self.staff.user_id, "dreamon", None, now=T0)
+            support.update_account(self.conn, g, self.staff.user_id, "ssmc", None, now=T0)
         with self.assertRaisesRegex(ValidationError, "已經有人"):
             support.update_account(self.conn, g, self.staff.user_id, "boss", None, now=T0)
         with self.assertRaises(ValidationError):                          # 密碼太短

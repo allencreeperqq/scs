@@ -40,6 +40,15 @@ def make_key(key, serial=1, machine=None):
     return keycode.make(key, keycode.LICENSE, machine or lic.machine_id(), keycode.license_data(serial))
 
 
+STORE = "測試音樂教室"
+
+
+def make_store_key(key, name=STORE, serial=1):
+    """門市授權金鑰（v1.1.1）：綁門市名稱。"""
+    from scs import keycode
+    return keycode.make(key, keycode.STORE, keycode.store_binding(name), keycode.license_data(serial))
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.key = Ed25519PrivateKey.generate()
@@ -53,7 +62,7 @@ class Base(unittest.TestCase):
         db.set_setting(self.conn, "review_required_from", "2026-11-01")
         auth.create_admin(self.conn, "boss", "老闆", ADMIN_PW, now=T0)
         self.admin = auth.login(self.conn, "boss", ADMIN_PW, now=T0)
-        lic.import_license_key(self.conn, self.admin, make_key(self.key), now=T0)
+        lic.import_license_key(self.conn, self.admin, make_store_key(self.key), STORE, now=T0)
         auth.create_staff(self.conn, self.admin, "amy", "Amy", STAFF_PW, now=T0)
         self.staff = auth.login(self.conn, "amy", STAFF_PW, now=T0)
 

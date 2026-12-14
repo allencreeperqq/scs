@@ -1,7 +1,9 @@
 """授權驗證與維護狀態（需求 7；v1.1.0 改為「授權金鑰」）。
 
-v1.1.0 起：開發者用授權工具輸入門市的機器碼，產生一串「授權金鑰」（scs/keycode.py），
-最高管理員在「系統管理 → 授權」貼上即可啟用。授權永久有效，不會到期，也不再從網路自動取得授權。
+v1.1.1 起：開發者用授權工具輸入「門市名稱」，產生一串綁定該名稱的「授權金鑰」（scs/keycode.py）。
+第一次設定（建立最高管理員）或「系統管理 → 授權」輸入門市名稱＋金鑰即可啟用：永久有效、不綁電腦，
+換電腦或重灌後輸入同樣的名稱＋金鑰就好。門市名稱顯示在視窗標題、登入畫面與報表上。
+v1.1.0 綁機器碼的授權金鑰仍然有效。也不再從網路自動取得授權。
 
 維護狀態清單（程式內部稱撤銷清單，開發端放在 GitHub Pages，門市程式每天「只下載」一次，不上傳任何資料）：
   {"type": "revocation_list", "issued_at": "YYYY-MM-DD HH:MM:SS", "revoked": [授權編號, ...], "all_ended": bool}
@@ -41,12 +43,12 @@ CRL_CLOCK_SLACK = timedelta(days=1)  # 撤銷清單時間比本機晚超過 1 �
 
 MESSAGES = {
     VALID: "授權有效",
-    MISSING: ("尚未輸入授權金鑰，系統為唯讀模式：請把本機機器碼傳給開發者，取得授權金鑰後由最高管理員到"
-              "「系統管理 → 授權」貼上"),
+    MISSING: ("尚未輸入授權金鑰，系統為唯讀模式：請最高管理員到「系統管理 → 授權」"
+              "輸入開發者給的門市名稱與授權金鑰"),
     INVALID: "授權資料簽章不符或已損毀，系統為唯讀模式：請最高管理員重新輸入授權金鑰",
     EXPIRED: "開發者已經停止更新維護該系統（維護期限已到），本軟體仍可正常使用，但不再提供程式更新",
-    WRONG_MACHINE: ("授權金鑰不屬於這台電腦（例如換了電腦或重灌 Windows），系統為唯讀模式："
-                    "請把本機機器碼傳給開發者重新產生授權金鑰"),
+    WRONG_MACHINE: ("授權金鑰與門市名稱或這台電腦對不上，系統為唯讀模式："
+                    "請最高管理員到「系統管理 → 授權」重新輸入開發者給的門市名稱與授權金鑰"),
     CLOCK_ROLLBACK: ("偵測到電腦時間被調回，系統為唯讀模式。請先把電腦時間校正為正確時間；"
                      "校正後仍未恢復，請管理員以上到「首頁 → 系統狀態」按「電腦時間已校正，解除鎖定」"),
     REVOKED: "開發者已經停止更新維護該系統，本軟體仍可正常使用，但不再提供程式更新",
@@ -265,35 +267,72 @@ def _pub(public_key_b64):
 
 def _check_key(conn, key, public_key_b64=None, this_machine=None):
     try:
-        data = keycode.verify(_pub(public_key_b64), key, keycode.LICENSE, this_machine or machine_id())
+        kind = keycode.kind_of(key)
+        if kind == keycode.STORE:
+            name = get_setting(conn, "store_name") or ""
+            data = keycode.verify(_pub(public_key_b64), key, keycode.STORE, keycode.store_binding(name))
+        else:
+            data = keycode.verify(_pub(public_key_b64), key, keycode.LICENSE, this_machine or machine_id())
+            if this_machine is None and _raw_machine_id() == "unknown":
+                data = None
     except keycode.KeyFormatError:
         return LicenseStatus(INVALID)
-    if data is None or (this_machine is None and _raw_machine_id() == "unknown"):
-        return LicenseStatus(WRONG_MACHINE)          # 金鑰格式正確但簽章對不上這台電腦的機器碼
+    if data is None:
+        return LicenseStatus(WRONG_MACHINE)          # 金鑰格式正確但簽章對不上門市名稱／這台電腦的機器碼
     payload = {"license_id": keycode.license_id(data), "kind": "key", "expires_on": None}
+    if kind == keycode.STORE:
+        payload["store_name"] = name
     if _ended(conn, payload["license_id"], public_key_b64):
         return LicenseStatus(REVOKED, payload)
     return LicenseStatus(VALID, payload)
 
 
-def import_license_key(conn, session, key, now=None, public_key_b64=None, this_machine=None):
-    """最高管理員貼上開發者給的授權金鑰（v1.1.0）。回傳授權編號。"""
-    require(session, "license_import")
+def verify_license_key(key, store_name=None, public_key_b64=None, this_machine=None):
+    """檢查開發者給的授權金鑰（不寫入）。回傳 (授權編號, 門市名稱顯示寫法或 None)；不對丟 ValidationError。"""
     try:
+        kind = keycode.kind_of(key)
+        if kind == keycode.STORE:
+            name = keycode.store_display(store_name)
+            if not name:
+                raise ValidationError("請輸入門市名稱（要和開發者產生金鑰時的名稱一樣）")
+            data = keycode.verify(_pub(public_key_b64), key, keycode.STORE, keycode.store_binding(name))
+            if data is None:
+                raise ValidationError("門市名稱和授權金鑰對不上：請確認門市名稱和開發者登記的一字不差"
+                                      "（空白、全形半形、英文大小寫不影響），金鑰是整串複製貼上")
+            return keycode.license_id(data), name
         data = keycode.verify(_pub(public_key_b64), key, keycode.LICENSE, this_machine or machine_id())
     except keycode.KeyFormatError as e:
         raise ValidationError(str(e)) from None
     if data is None:
-        raise ValidationError("授權金鑰不正確：不是發給這台電腦的金鑰，或複製時有字打錯。"
-                              "請確認提供給開發者的機器碼與本機顯示的一樣")
-    lid = keycode.license_id(data)
+        raise ValidationError("授權金鑰不正確：不是發給這台電腦的金鑰，或複製時有字打錯")
+    return keycode.license_id(data), None
+
+
+def activate_license_key(conn, user_id, key, store_name=None, now=None, public_key_b64=None, this_machine=None):
+    """寫入授權金鑰（已確認是最高管理員：第一次設定剛建立、或 import_license_key 檢查過權限）。"""
+    lid, name = verify_license_key(key, store_name, public_key_b64, this_machine)
     # 契約：被標示停止更新維護的授權仍是有效授權，可以輸入（例如重灌後）
     with transaction(conn):
         set_setting(conn, "license_key", keycode.normalize(key))
+        set_setting(conn, "store_name", name or "")
         set_setting(conn, "license_imported_at", clock.ts(now or clock.now()))
-        audit.log(conn, session.user_id, "license.key_import", after={"license_id": lid},
-                  summary=f"輸入授權金鑰（授權編號 {lid}，永久授權）", now=now)
+        audit.log(conn, user_id, "license.key_import", after={"license_id": lid, "store_name": name},
+                  summary=f"輸入授權金鑰（授權編號 {lid}" + (f"，門市「{name}」" if name else "") + "，永久授權）",
+                  now=now)
     return lid
+
+
+def import_license_key(conn, session, key, store_name=None, now=None, public_key_b64=None, this_machine=None):
+    """最高管理員在「系統管理 → 授權」輸入門市名稱＋授權金鑰。回傳授權編號。"""
+    require(session, "license_import")
+    return activate_license_key(conn, session.user_id, key, store_name, now, public_key_b64, this_machine)
+
+
+def store_name(conn):
+    """已授權的門市名稱（門市授權金鑰才有）；沒有回傳空字串。"""
+    if not get_setting(conn, "license_key"):
+        return ""
+    return get_setting(conn, "store_name") or ""
 
 
 def import_license(conn, session, blob, now=None, public_key_b64=None, this_machine=None):

@@ -11,7 +11,7 @@ import base64
 import hashlib
 import sys
 
-ENTROPY = b"DreamON Class system secretstore v1"
+ENTROPY = b"DreamON Class system secretstore v1"   # 舊名稱留著不改：改了就解不開已保護的資料
 _MASK = hashlib.sha256(b"DreamON report password v1").digest()      # 與 v0.8 以前的遮罩相同（用來搬移舊資料）
 
 

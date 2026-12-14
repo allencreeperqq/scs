@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""DreamON Class system 開發端授權工具（視窗版）——只在開發端電腦使用，不可交付給門市。
+"""SSMC（Student system of Music center）開發端授權工具（視窗版）——只在開發端電腦使用，不可交付給門市。
 
-功能（v1.1.0）：產生授權金鑰（永久授權、綁機器碼）、停止／恢復更新維護（單一門市或全部）、
+功能（v1.1.1）：產生授權金鑰（永久授權、綁門市名稱、不綁電腦）、停止／恢復更新維護（單一門市或全部）、
 發布維護狀態清單到 GitHub Pages、產生開發者備援金鑰（門市忘記帳號密碼時用）。
 私鑰與登記簿在 ~/.scs/（與 tools/license_tool.py 共用）。
 """
@@ -70,7 +70,7 @@ class KeyDialog(QDialog):
 class LicenseWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("DreamON Class system 授權工具（開發端專用）")
+        self.setWindowTitle("SSMC 授權工具（開發端專用）")
         self.resize(1150, 620)
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -88,7 +88,7 @@ class LicenseWindow(QMainWindow):
         bar.addStretch()
         lay.addLayout(bar)
         self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(["狀態", "授權編號", "客戶", "機器碼", "產生日", "停止維護原因", "類型"])
+        self.table.setHorizontalHeaderLabels(["狀態", "授權編號", "門市名稱", "綁定電腦", "產生日", "停止維護原因", "類型"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -132,9 +132,10 @@ class LicenseWindow(QMainWindow):
         self.table.setRowCount(len(rows))
         for i, l in enumerate(rows):
             st, color = status_of(l, self.reg)
-            vals = [st, l["license_id"], l["customer"], "任何電腦" if l["machine"] == "*" else l["machine"],
+            vals = [st, l["license_id"], l["customer"],
+                    "不綁電腦" if not l.get("machine") else "任何電腦" if l["machine"] == "*" else l["machine"],
                     l.get("issued_at") or "", l.get("reason") or "",
-                    "授權金鑰（永久）" if l.get("kind") == "key" else "舊版授權檔"]
+                    {"store": "門市金鑰（永久）", "key": "機器金鑰（永久）"}.get(l.get("kind"), "舊版授權檔")]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(str(v))
                 if j == 0:
@@ -156,20 +157,23 @@ class LicenseWindow(QMainWindow):
         key = self.key()
         if key is None:
             return
-        customer, ok = QInputDialog.getText(self, "產生授權金鑰", "客戶名稱（例如：某某音樂教室 本店）：")
+        customer, ok = QInputDialog.getText(
+            self, "產生授權金鑰",
+            "門市名稱（會顯示在門市程式的視窗標題與報表上，門市要輸入一樣的名稱）：\n"
+            "例如：某某音樂教室 本店")
         if not ok or not customer.strip():
             return
-        machine, ok = QInputDialog.getText(self, "產生授權金鑰", "門市的機器碼（「系統管理 → 授權」顯示的 16 碼）：")
-        machine = machine.strip().lower()
-        if not ok or not machine:
+        from scs import keycode
+        name = keycode.store_display(customer)
+        if QMessageBox.question(self, "確認門市名稱",
+                                f"門市名稱：「{name}」\n\n金鑰只對這個名稱有效，之後不能改名（要改就重新產生）。"
+                                "確定產生？") != QMessageBox.Yes:
             return
-        if not machine_ok(machine):
-            QMessageBox.warning(self, "機器碼不正確", "機器碼應為 16 碼（0-9、a-f），請從門市「系統管理 → 授權」複製")
-            return
-        text, entry = issue_key(key, Registry(REG_PATH), customer.strip(), machine)
+        text, entry = issue_key(key, Registry(REG_PATH), name)
         self.refresh()
-        KeyDialog("授權金鑰", f"授權編號 {entry['license_id']}：{entry['customer']}（機器 {machine}，永久授權）<br/>"
-                  "把整串金鑰傳給門市，由最高管理員在「系統管理 → 授權」貼上，按「啟用授權」。", text, self).exec()
+        KeyDialog("授權金鑰", f"授權編號 {entry['license_id']}：門市名稱「<b>{entry['customer']}</b>」（永久授權、不綁電腦）<br/>"
+                  "把門市名稱和整串金鑰一起傳給門市：第一次設定時輸入，或由最高管理員在「系統管理 → 授權」輸入。",
+                  text, self).exec()
 
     def show_key(self):
         l = self.selected()
@@ -178,7 +182,8 @@ class LicenseWindow(QMainWindow):
         if not l.get("key"):
             QMessageBox.information(self, "舊版授權", "這是 v1.0.x 的舊版授權檔，沒有金鑰。需要的話請重新產生授權金鑰。")
             return
-        KeyDialog("授權金鑰", f"{l['license_id']}：{l['customer']}（機器 {l['machine']}）", l["key"], self).exec()
+        where = f"機器 {l['machine']}" if l.get("machine") else "門市名稱要輸入一樣"
+        KeyDialog("授權金鑰", f"{l['license_id']}：「{l['customer']}」（{where}）", l["key"], self).exec()
 
     def end_all(self):
         reg = Registry(REG_PATH)
@@ -243,7 +248,7 @@ class LicenseWindow(QMainWindow):
         if key is None:
             return
         machine, ok = QInputDialog.getText(self, "開發者備援金鑰",
-                                           "門市的機器碼（門市在登入畫面帳號輸入 dreamon、按登入後會顯示）：")
+                                           "門市的機器碼（門市在登入畫面帳號輸入 ssmc、按登入後會顯示）：")
         machine = machine.strip().lower()
         if not ok or not machine:
             return
@@ -255,7 +260,7 @@ class LicenseWindow(QMainWindow):
             return
         text, expires = issue_support(key, machine, hours)
         KeyDialog("開發者備援金鑰", f"機器 {machine}，<b>{expires:%Y-%m-%d %H:%M}</b> 前有效，只能用一次。<br/>"
-                  "門市在登入畫面帳號輸入 dreamon、按登入，貼上這串金鑰，就能修改任何帳號的登入帳號與密碼。"
+                  "門市在登入畫面帳號輸入 ssmc、按登入，貼上這串金鑰，就能修改任何帳號的登入帳號與密碼。"
                   "<br/>這把金鑰等同最高管理員的帳號救援權限，請只傳給確認過身分的門市負責人。", text, self).exec()
 
 

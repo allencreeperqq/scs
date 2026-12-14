@@ -213,7 +213,7 @@ class SettingsPage(QWidget):
         self.up_setup = QPushButton("前往下載完整安裝檔")
         self.up_setup.clicked.connect(self.open_installer_page)
         self.up_file = QPushButton("匯入更新包檔案…")
-        self.up_file.setToolTip("沒有網路時：把 DreamON-Update-版本.scsupd 帶到這台電腦再匯入")
+        self.up_file.setToolTip("沒有網路時：把 SSMC-Update-版本.scsupd 帶到這台電腦再匯入")
         self.up_file.clicked.connect(self.import_update_file)
         self.up_back = QPushButton("回復到安裝時的版本")
         self.up_back.setToolTip("更新後不穩定時使用：移除所有更新包，資料庫不受影響")

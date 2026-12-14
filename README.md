@@ -1,4 +1,6 @@
-# DreamON Class system（音樂教室上課點名系統）
+# Student system of Music center（SSMC，音樂教室上課點名系統）
+
+> v1.1.1 起由「DreamON Class system」改名為通用的 SSMC；門市名稱由授權金鑰決定，顯示在視窗標題與報表上。
 
 規劃文件：[docs/系統規劃.md](docs/系統規劃.md)　修改紀錄：[CHANGELOG.md](CHANGELOG.md)
 
@@ -15,8 +17,8 @@
 | 月報 PDF 加密、拖曳調課、課堂異動必填原因、全店總覽與異常繳費標示 | ✅ v0.7 |
 | 授權使用契約、開發者停止更新維護後仍可使用、報表密碼＝最高管理員密碼、設定頁線上更新、救援碼、時間鎖定自行解除 | ✅ v0.8 |
 | 報表列印選項、老師顏色外框、同時段方塊重疊、今天標示、學生「休」、午夜模式、新增學生提醒、Enter 確定 | ✅ v0.4 |
-| 開發端授權工具視窗版（`license_app/dreamon-license`，應用程式選單「DreamON 授權工具」） | ✅ v0.4 |
-| 程式更新包（不必重新安裝，從「系統管理 → 授權」匯入）、改名 DreamON Class system、新圖示 | ✅ v0.5 |
+| 開發端授權工具視窗版（`license_app/ssmc-license`，應用程式選單「SSMC 授權工具」） | ✅ v0.4 |
+| 程式更新包（不必重新安裝，從「系統管理 → 授權」匯入）、改名 DreamON Class system（v1.1.1 再改名 SSMC）、新圖示 | ✅ v0.5 |
 | 線上授權驗證（GitHub Pages）、自動備份還原、繳費沖銷、公休豁免、密碼重設檔、稽核指紋（審查報告修正，見 `docs/審查報告處理狀況.md`） | ✅ v0.6 |
 | 資料庫整庫加密（SQLCipher）、安裝檔程式碼簽章 | ⏳ 下一階段 |
 | 資料移植模板 `templates/` | ⏳ 移植時提供 |
@@ -26,7 +28,7 @@
 
 ### Windows 11：用安裝檔（門市與測試用）
 
-1. 下載 `DreamON-Setup-<版本>.exe`（GitHub 專案的 **Releases** 頁面，見下方「產生安裝檔」）
+1. 下載 `SSMC-Setup-<版本>.exe`（GitHub 專案的 **Releases** 頁面，見下方「產生安裝檔」）
 2. 直接執行。不需要系統管理員權限，會安裝到 `%LOCALAPPDATA%\Programs\SCS`，並建立開始功能表與桌面捷徑
 3. 安裝檔目前沒有程式碼簽章，Windows 可能顯示「Windows 已保護您的電腦」：按 **其他資訊 → 仍要執行**
 4. 第一次開啟時設定最高管理員，然後到「系統管理 → 授權」貼上開發者給的授權金鑰
@@ -39,14 +41,14 @@
 **線上更新（v0.8 起）**：程式會自動連上 GitHub 檢查新版本。有新版時左側選單顯示「設定（有新版本）」，
 **任何帳號**（職員、管理員、最高管理員；老闆出差時門市也能自己更新）到 **設定 → 程式更新** 按「下載並安裝更新」即可；會先自動備份資料庫（`%LOCALAPPDATA%\SCS\backups\`），程式重新開啟後就是新版本。
 
-**沒有網路時**：從 `https://github.com/allencreeperqq/dreamon-updates/releases` 下載 `DreamON-Update-<版本>.scsupd`，
+**沒有網路時**：從 `https://github.com/allencreeperqq/dreamon-updates/releases` 下載 `SSMC-Update-<版本>.scsupd`，
 帶到門市電腦，到 **設定 → 程式更新 → 匯入更新包檔案…**（任何帳號都可以）。
 更新後如果不穩定，同一處按「回復到安裝時的版本」。每次更新、回復都會記錄是誰操作的。
 
 - 只接受開發端私鑰簽章的更新包；檔案被改過、版本比目前舊都會被拒絕
 - 每次啟動都會再驗證一次，更新的檔案若被改過或無法執行，會自動退回安裝時的版本
 - 「回復到安裝時的版本」可移除所有更新包
-- 若更新需要新的執行環境（換了 Python／Qt 版本），會提示改下載完整安裝檔 `DreamON-Setup-<版本>.exe`
+- 若更新需要新的執行環境（換了 Python／Qt 版本），會提示改下載完整安裝檔 `SSMC-Setup-<版本>.exe`
 - 開發者停止更新維護後不能再更新（其他功能照常）；最高管理員還沒同意新版授權使用契約時也不能更新
 
 **開發端發布更新**（私鑰只在開發機）。更新放在公開儲存庫 `allencreeperqq/dreamon-updates`（只放發布檔案，不放原始碼），
@@ -56,7 +58,7 @@
 .venv/bin/python tools/publish_update.py --notes "這次更新的說明" --publish
 ```
 
-會產生並簽章 `DreamON-Update-<版本>.scsupd` 與 `update.txt`（更新資訊），連同 CI 建好的安裝檔一起發布成最新的 Release；
+會產生並簽章 `SSMC-Update-<版本>.scsupd` 與 `update.txt`（更新資訊），連同 CI 建好的安裝檔一起發布成最新的 Release；
 門市程式讀的是 `releases/latest/download/update.txt`。
 
 ### 產生安裝檔
@@ -70,7 +72,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-約 10 分鐘後，GitHub 專案的 **Releases** 頁面就會出現 `DreamON-Setup-0.1.0.exe`，任何電腦登入 GitHub 後都可以下載。
+約 10 分鐘後，GitHub 專案的 **Releases** 頁面就會出現 `SSMC-Setup-0.1.0.exe`，任何電腦登入 GitHub 後都可以下載。
 也可以在 **Actions → Windows 安裝檔 → Run workflow** 只建置不發布，安裝檔在該次執行的 Artifacts。
 版本號在 `scs/__init__.py` 的 `__version__`，發布新版前記得一起改。
 
@@ -82,7 +84,7 @@ winget install JRSoftware.InnoSetup
 powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 ```
 
-產出 `dist\DreamON-Setup-<版本>.exe`。打包前會先跑自動測試；只打包 `app.py` 用到的程式，
+產出 `dist\SSMC-Setup-<版本>.exe`。打包前會先跑自動測試；只打包 `app.py` 用到的程式，
 `tools\`（授權簽發工具）不會被包進安裝檔，腳本也會檢查這點。
 
 ### Windows 11：直接用 Python 執行（開發用）
@@ -194,7 +196,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 資料庫只存救援碼的雜湊；連續輸錯 5 次後每次要等越來越久。
 
 **救援碼也遺失、或忘記其他帳號密碼：開發者備援帳號（v1.1.0）**：
-1. 門市在登入畫面的帳號輸入 `dreamon`、按登入，視窗會顯示本機機器碼，傳給開發者
+1. 門市在登入畫面的帳號輸入 `ssmc`、按登入，視窗會顯示本機機器碼，傳給開發者
 2. 開發者確認身分後，用授權工具「產生開發者備援金鑰」（或 `python tools/license_tool.py support --machine <機器碼>`），
    金鑰只能在那台電腦用、預設 24 小時內有效、只能用一次
 3. 門市貼上金鑰 → 帳號救援選單：可以修改任何帳號（含最高管理員）的登入帳號與密碼，同時重新啟用帳號、解除登入鎖定
@@ -206,18 +208,19 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 ## 授權（開發端）
 
 **授權金鑰（v1.1.0 起）**：
-1. 門市安裝後，把「系統管理 → 授權」（或首頁）顯示的 16 碼機器碼用「複製機器碼」傳給你
-2. 授權工具「＋ 產生授權金鑰」→ 填客戶名稱、貼上機器碼 → 複製金鑰傳給門市
-3. 最高管理員在「系統管理 → 授權」貼上金鑰，按「啟用授權」。不需要網路，永久有效
+1. 授權工具「＋ 產生授權金鑰」→ 輸入門市名稱（例如「某某音樂教室 本店」）→ 複製金鑰
+2. 把**門市名稱＋金鑰**一起傳給門市（只發給有付費的門市）
+3. 門市第一次開程式（建立最高管理員的畫面）輸入門市名稱與金鑰；之後也可由最高管理員在「系統管理 → 授權」輸入。
+   不需要網路，永久有效、**不綁電腦**：換電腦或重灌後輸入同一組即可
 
-金鑰綁定機器碼（換電腦或重灌 Windows 後機器碼會變，要重新產生）。v1.0.x 的雲端授權已取消：
-已用舊版授權檔或雲端授權啟用的門市，升級後授權仍然有效，不必重新輸入。
+金鑰綁定門市名稱（v1.1.1 起；空白、全形半形、英文大小寫不影響），門市名稱會顯示在視窗標題、登入畫面與所有報表最上面，
+所以金鑰外流的話，別家店的報表也會印著這家的名稱。v1.1.0 綁機器碼的金鑰與 v1.0.x 舊版授權檔仍然有效（但不會顯示門市名稱）。
 
-**視窗版（推薦）**：應用程式選單「DreamON 授權工具」，或執行 `license_app/dreamon-license`。
+**視窗版（推薦）**：應用程式選單「SSMC 授權工具」，或執行 `license_app/ssmc-license`。
 產生授權金鑰、查看金鑰、停止／恢復更新維護（單一門市或全部）、產生開發者備援金鑰。重新打包：
 
 ```bash
-.venv/bin/pyinstaller --noconfirm --onefile --windowed --name dreamon-license --add-data "$PWD/ui/assets/scs.png:ui/assets" --paths . --hidden-import scs.license --hidden-import scs.license_key --hidden-import scs.keycode --hidden-import scs.support --distpath license_app tools/license_gui.py
+.venv/bin/pyinstaller --noconfirm --onefile --windowed --name ssmc-license --add-data "$PWD/ui/assets/scs.png:ui/assets" --paths . --hidden-import scs.license --hidden-import scs.license_key --hidden-import scs.keycode --hidden-import scs.support --distpath license_app tools/license_gui.py
 ```
 
 **指令版**：
@@ -227,7 +230,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 ```bash
 python tools/license_tool.py genkey                      # 第一次：產生金鑰
 python tools/license_tool.py set-url https://example.github.io/scs/revocation.txt   # 撤銷清單網址
-python tools/license_tool.py issue --customer 門市名稱 --machine <機器碼>   # 印出授權金鑰（永久）
+python tools/license_tool.py issue --customer 門市名稱   # 印出授權金鑰（永久、綁門市名稱）
 python tools/license_tool.py list
 python tools/license_tool.py revoke <授權編號> --reason 合約終止   # 某一家停止更新維護
 python tools/license_tool.py end-all                     # 全部停止更新維護（resume-all 取消）
@@ -235,10 +238,10 @@ python tools/license_tool.py publish-crl --push          # 發布維護狀態清
 python tools/license_tool.py support --machine <機器碼>   # 開發者備援金鑰（門市忘記帳號密碼）
 ```
 
-門市在「系統管理 → 授權」可看到機器碼、輸入授權金鑰、查看維護狀態清單下載狀態。授權永久有效，開發者標示停止更新維護（並發布清單）後不能再更新，但仍可正常使用；還沒輸入有效的授權金鑰時，系統為唯讀模式。
+門市在「系統管理 → 授權」可輸入門市名稱＋授權金鑰、查看維護狀態清單下載狀態。授權永久有效，開發者標示停止更新維護（並發布清單）後不能再更新，但仍可正常使用；還沒輸入有效的授權金鑰時，系統為唯讀模式。
 
 ## 授權使用契約
 
-建立最高管理員後會先跳出「DreamON Class system 軟體授權使用契約」，要同意才能繼續；內容在 `scs/agreement.py`
+建立最高管理員後會先跳出「Student system of Music center（SSMC）軟體授權使用契約」，要同意才能繼續；內容在 `scs/agreement.py`
 ，和 `docs/授權使用契約.md` 一字不差（測試會檢查）。修改內容時兩邊一起改，並把 `VERSION` 換成新代號：
 最高管理員下次登入時會看到新版；第一次就不同意會關閉程式，改版時不同意則可繼續使用目前版本，但同意之前不能安裝程式更新（契約第九條）。

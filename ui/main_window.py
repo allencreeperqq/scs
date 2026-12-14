@@ -41,8 +41,8 @@ class MainWindow(QMainWindow):
         self.review_open = False
         self.review_snoozed_until = None
         self.ended_notified = False
-        import scs
-        self.setWindowTitle(f"{scs.APP_NAME}  v{scs.__version__}")
+        self.title_suffix = ""
+        self.refresh_title()
         self.resize(1400, 860)
 
         root = QWidget()
@@ -105,6 +105,14 @@ class MainWindow(QMainWindow):
 
     def get_session(self):
         return self.session
+
+    def refresh_title(self):
+        """視窗標題：門市名稱｜Student system of Music center（SSMC） v版本。"""
+        import scs
+        from scs import license as lic
+        name = lic.store_name(self.conn)
+        self.setWindowTitle((f"{name}｜" if name else "") + f"{scs.APP_NAME}（{scs.APP_SHORT}）  v{scs.__version__}"
+                            + self.title_suffix)
 
     def on_license_fetched(self, changed, msg):
         if not changed:

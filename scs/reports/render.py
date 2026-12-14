@@ -4,6 +4,7 @@ from html import escape
 CSS = """
 body { font-family: 'Microsoft JhengHei', 'Noto Sans CJK TC', sans-serif; font-size: 11pt; color: #222; }
 h1 { font-size: 20pt; margin: 0 0 4px 0; }
+.store { font-size: 13pt; font-weight: bold; color: #22303f; margin: 0 0 2px 0; }
 h2 { font-size: 15pt; margin: 14px 0 4px 0; border-bottom: 1px solid #888; }
 table { border-collapse: collapse; width: 100%; }
 th { background: #e8eef5; font-weight: bold; }
@@ -171,13 +172,17 @@ def _sec_rentals(rep):
                        else _e(r["status"]), _e(r["note"])] for r in rep["rentals"]]))
 
 
+def _store_line(rep):
+    return f"<p class='store'>{_e(rep['store'])}</p>" if rep.get("store") else ""
+
+
 def monthly_html(rep, title_filter="", sections=None):
     """sections：要印的區塊代號集合（見 SECTIONS）；None = 全部。編號會依實際印出的區塊重新排。"""
     y, m = rep["year"], rep["month"]
     want = set(sections) if sections is not None else {k for k, _ in SECTIONS}
     if title_filter and not rep.get("rentals"):
         want.discard("rentals")          # 依老師／學生篩選時沒有租借資料
-    parts = [f"<html><head><style>{CSS}</style></head><body>",
+    parts = [f"<html><head><style>{CSS}</style></head><body>", _store_line(rep),
              f"<h1>{y} 年 {m} 月 上課月報表{_e(title_filter)}</h1>",
              f"<p class='muted'>產生時間 {_e(rep['generated_at'])}　產生者 {_e(rep['generated_by'])}　"
              f"稽核紀錄完整性：{'正常' if rep['audit_chain_ok'] else '<span class=bad>異常，請通知管理員</span>'}"
@@ -209,7 +214,7 @@ def week_html(w):
             row.append(f"{_e(c['student'])}（剩 <b>{c['remaining']}</b> 堂）<br/><span class='muted'>{_e(c['course'])}・"
                        f"{_e(c['room'])}<br/>{_e(c['status'])}</span>" if c else "")
         rows.append(row)
-    return (f"<html><head><style>{CSS}</style></head><body>"
+    return (f"<html><head><style>{CSS}</style></head><body>{_store_line(w)}"
             f"<h1>{_e(w['teacher'])}　週行程表</h1>"
             f"<p class='muted'>{_e(w['days'][0])} ～ {_e(w['days'][-1])}　剩餘堂數計算至 {_e(w['as_of'])}</p>"
             f"{_table(head, rows)}</body></html>")

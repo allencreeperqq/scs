@@ -20,7 +20,7 @@ from ui.schedule_dialog import ScheduleDialog
 from ui.style import LESSON_COLORS
 
 WEEKDAYS = "一二三四五六日"
-LESSON_MIME = "application/x-dreamon-lesson"
+LESSON_MIME = "application/x-ssmc-lesson"
 
 
 def lesson_state(r):

@@ -1,4 +1,4 @@
--- DreamON Class system 資料庫結構 v6（v2：管理員角色；v3：練團室租借、交接事項；v4：老師顏色、學生「休」；v5：繳費沖銷、公休豁免；v6：體驗課、資料移植）
+-- Student system of Music center（SSMC）資料庫結構 v6（v2：管理員角色；v3：練團室租借、交接事項；v4：老師顏色、學生「休」；v5：繳費沖銷、公休豁免；v6：體驗課、資料移植）
 -- 時間一律存本地時間字串：日期 'YYYY-MM-DD'，時間戳 'YYYY-MM-DD HH:MM:SS'
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);

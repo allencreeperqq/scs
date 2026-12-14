@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """產生程式圖示 ui/assets/scs.png（256px）與 scs.ico（16～256 多種尺寸）。
 
-DreamON：夜空漸層（夢）＋金色新月與星星＋白色雙音符。全部用向量繪製，小尺寸也清楚。
+圖示：夜空漸層（夢）＋金色新月與星星＋白色雙音符。全部用向量繪製，小尺寸也清楚。
   python tools/make_icon.py
 """
 import struct

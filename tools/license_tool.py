@@ -5,13 +5,15 @@
   ~/.scs/developer_private.key   簽章私鑰（遺失就無法再產生金鑰或發布維護狀態，請備份）
   ~/.scs/registry.json           產生過的授權與停止維護狀態
 
-v1.1.0 起改為「授權金鑰」：門市把機器碼傳給你，你產生一串金鑰傳回去，門市貼上即可，永久有效。
+v1.1.1 起授權金鑰綁「門市名稱」：你輸入門市名稱產生一串金鑰，門市輸入同樣的名稱＋金鑰即可，
+永久有效、不綁電腦（換電腦、重灌都用同一組）。門市名稱會顯示在門市程式的視窗標題與報表上。
+只發給有付費的門市；金鑰外流的話，別家店的報表也會印著這家的名稱。
 常用流程：
   1. 第一次：產生金鑰、設定維護狀態清單網址（之後打包的程式會內建這兩個值）
        python tools/license_tool.py genkey
        python tools/license_tool.py set-url https://<你的帳號>.github.io/dreamon-license/revocation.txt
-  2. 產生授權金鑰（門市在「系統管理 → 授權」可看到本機機器碼）
-       python tools/license_tool.py issue --customer 某某音樂教室 --machine <機器碼>
+  2. 產生授權金鑰（門市名稱要和門市輸入的一樣；空白、全形半形、英文大小寫不影響）
+       python tools/license_tool.py issue --customer 某某音樂教室
   3. 查看產生過的授權
        python tools/license_tool.py list
   4. 停止更新維護 → 發布維護狀態清單（門市每天下載一次，設定頁的程式更新會顯示「已經停止更新」）
@@ -21,7 +23,7 @@ v1.1.0 起改為「授權金鑰」：門市把機器碼傳給你，你產生一�
      恢復：unrevoke <授權編號> 或 resume-all，再 publish-crl --push。
   5. 門市忘記帳號密碼：產生開發者備援金鑰（綁機器碼、預設 24 小時內有效、只能用一次）
        python tools/license_tool.py support --machine <機器碼>
-     門市在登入畫面帳號輸入 dreamon，按登入後貼上金鑰，就能修改任何帳號的登入帳號與密碼。
+     門市在登入畫面帳號輸入 ssmc，按登入後貼上金鑰，就能修改任何帳號的登入帳號與密碼。
 """
 import argparse
 import base64
@@ -110,15 +112,23 @@ def check_machine(machine):
     return machine
 
 
-def issue_key(key, registry, customer, machine, now=None):
-    """產生授權金鑰（永久授權、綁機器碼）。回傳 (金鑰文字, 登記簿紀錄)。"""
-    machine = check_machine(machine)
+def issue_key(key, registry, customer, machine=None, now=None):
+    """產生授權金鑰（永久授權）。回傳 (金鑰文字, 登記簿紀錄)。
+
+    預設綁門市名稱（customer，v1.1.1）；給 machine 則產生 v1.1.0 綁機器碼的金鑰（只留給測試用）。"""
+    customer = keycode.store_display(customer)
+    if not customer:
+        raise SystemExit("請輸入門市名稱")
     now = now or datetime.now()
     serial = 1 + max((l.get("serial", 0) for l in registry.licenses), default=0)
     data = keycode.license_data(serial)
-    text = keycode.make(key, keycode.LICENSE, machine, data)
-    entry = {"license_id": keycode.license_id(data), "serial": serial, "kind": "key", "customer": customer,
-             "machine": machine, "issued_at": now.date().isoformat(), "expires_on": None, "key": text,
+    if machine:
+        machine = check_machine(machine)
+        text = keycode.make(key, keycode.LICENSE, machine, data)
+    else:
+        text = keycode.make(key, keycode.STORE, keycode.store_binding(customer), data)
+    entry = {"license_id": keycode.license_id(data), "serial": serial, "kind": "key" if machine else "store",
+             "customer": customer, "machine": machine, "issued_at": now.date().isoformat(), "expires_on": None, "key": text,
              "revoked": False, "revoked_at": None, "reason": None}
     registry.licenses.append(entry)
     registry.save()
@@ -146,7 +156,7 @@ def set_revoked(registry, license_id, revoked, reason=None, now=None):
     return lic
 
 
-PAGES_DIR = DEFAULT_HOME / "pages"     # GitHub Pages 儲存庫（dreamon-license）的本機副本
+PAGES_DIR = DEFAULT_HOME / "pages"     # GitHub Pages 儲存庫（維護狀態清單，repo 名稱 dreamon-license）的本機副本
 
 
 def push_to_pages(files, message, pages_dir=PAGES_DIR):
@@ -217,8 +227,9 @@ def cmd_set_url(a):
 def cmd_issue(a):
     key_path, reg_path = paths(a)
     text, entry = issue_key(load_key(key_path), Registry(reg_path), a.customer, a.machine)
-    print(f"已產生 {entry['license_id']}：{entry['customer']}（機器 {entry['machine']}，永久授權）\n\n授權金鑰：\n{text}\n\n"
-          "把整串金鑰傳給門市，由最高管理員在「系統管理 → 授權」貼上，按「啟用授權」。")
+    print(f"已產生 {entry['license_id']}：門市名稱「{entry['customer']}」（永久授權、不綁電腦）\n\n授權金鑰：\n{text}\n\n"
+          f"把門市名稱「{entry['customer']}」和整串金鑰一起傳給門市：第一次設定時輸入，"
+          "或由最高管理員在「系統管理 → 授權」輸入後按「啟用授權」。")
 
 
 def cmd_list(a):
@@ -232,8 +243,8 @@ def cmd_list(a):
     for l in reg.licenses:
         state = ("停止維護" if l["revoked"] or reg.data.get("all_ended") else
                  "維護到期" if l.get("expires_on") and l["expires_on"] < today else "有效")
-        print(f"{l['license_id']}  {state:<4}  {l['customer']}  {'金鑰' if l.get('kind') == 'key' else '舊版授權檔'}"
-              f"  機器 {l['machine']}" + (f"  停止原因：{l['reason']}" if l["revoked"] else ""))
+        print(f"{l['license_id']}  {state:<4}  {l['customer']}  { {'store': '門市金鑰', 'key': '機器金鑰'}.get(l.get('kind'), '舊版授權檔')}"
+              f"" + (f"  機器 {l['machine']}" if l.get('machine') else "") + (f"  停止原因：{l['reason']}" if l["revoked"] else ""))
 
 
 def cmd_revoke(a, revoked=True):
@@ -267,7 +278,7 @@ def cmd_support(a):
     key_path, _ = paths(a)
     text, expires = issue_support(load_key(key_path), a.machine, a.hours)
     print(f"開發者備援金鑰（機器 {a.machine.strip().lower()}，{expires:%Y-%m-%d %H:%M} 前有效，只能用一次）：\n{text}\n\n"
-          "門市在登入畫面的帳號輸入 dreamon、按登入，再貼上這串金鑰。")
+          "門市在登入畫面的帳號輸入 ssmc、按登入，再貼上這串金鑰。")
 
 
 def cmd_machine(_):
@@ -285,7 +296,7 @@ def main():
     u.set_defaults(f=cmd_set_url)
     i = sub.add_parser("issue", help="產生授權金鑰（永久授權）")
     i.add_argument("--customer", required=True)
-    i.add_argument("--machine", required=True, help="門市機器碼（16 碼）")
+    i.add_argument("--machine", help=argparse.SUPPRESS)        # v1.1.0 綁機器碼的金鑰（已不使用）
     i.set_defaults(f=cmd_issue)
     sub.add_parser("list", help="列出產生過的授權").set_defaults(f=cmd_list)
     sub.add_parser("end-all", help="全部停止更新維護").set_defaults(f=cmd_all)
@@ -302,7 +313,7 @@ def main():
     c.add_argument("--push", action="store_true", help="同時寫入 ~/.scs/pages 並推送到 GitHub Pages")
     c.set_defaults(f=cmd_publish_crl)
     sp = sub.add_parser("support", help="產生開發者備援金鑰（門市忘記帳號密碼時用）")
-    sp.add_argument("--machine", required=True, help="門市機器碼（登入畫面輸入 dreamon 後會顯示）")
+    sp.add_argument("--machine", required=True, help="門市機器碼（登入畫面輸入 ssmc 後會顯示）")
     sp.add_argument("--hours", type=int, default=24, help="有效時數（預設 24）")
     sp.set_defaults(f=cmd_support)
     sub.add_parser("machine", help="顯示本機機器碼").set_defaults(f=cmd_machine)

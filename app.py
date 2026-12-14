@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DreamON Class system（音樂教室點名系統）— 啟動程式。
+"""Student system of Music center（SSMC，音樂教室點名系統）— 啟動程式。
 
   python app.py                 使用預設資料庫（Windows：%LOCALAPPDATA%\\SCS\\scs.db）
   python app.py --db 路徑.db     指定資料庫
@@ -137,7 +137,8 @@ def main():
     ensure_rescue_code(conn, login.session.user_id)          # 舊版升級：最高管理員登入時補發救援碼
     win = MainWindow(conn, login.session, activity)
     if args.simulate:
-        win.setWindowTitle(f"{win.windowTitle()}【模擬資料｜每次開啟都會重新產生，不影響正式資料】")
+        win.title_suffix = "【模擬資料｜每次開啟都會重新產生，不影響正式資料】"
+        win.refresh_title()
     win.show()
     return app.exec()
 

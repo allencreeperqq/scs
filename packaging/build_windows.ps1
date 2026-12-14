@@ -1,4 +1,4 @@
-﻿# 在 Windows 上產生安裝檔 dist\DreamON-Setup-<版本>.exe
+﻿# 在 Windows 上產生安裝檔 dist\SSMC-Setup-<版本>.exe
 #
 # 需要：Python 3.12 或 3.13（python.org 安裝，勾選 Add to PATH）、Inno Setup 6
 #   winget install Python.Python.3.13
@@ -77,9 +77,9 @@ $Iscc = @(
 if (-not $Iscc) { throw "找不到 Inno Setup（ISCC.exe）。請先執行：winget install JRSoftware.InnoSetup" }
 & $Iscc "/DAppVersion=$Version" "packaging\installer.iss"; Check "Inno Setup"
 
-$Out = "dist\DreamON-Setup-$Version.exe"
+$Out = "dist\SSMC-Setup-$Version.exe"
 $Hash = (Get-FileHash $Out -Algorithm SHA256).Hash
 Step "完成：$Out"
 Write-Host "大小：$([math]::Round((Get-Item $Out).Length / 1MB, 1)) MB"
 Write-Host "SHA256：$Hash"
-Set-Content -Path "$Out.sha256" -Value "$Hash  DreamON-Setup-$Version.exe" -Encoding ascii
+Set-Content -Path "$Out.sha256" -Value "$Hash  SSMC-Setup-$Version.exe" -Encoding ascii

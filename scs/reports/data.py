@@ -12,6 +12,12 @@ from ..services.lessons import STATUS_LABELS, lessons_between, slot_end, slots
 from ..services.people import course_label
 
 
+def _store(conn):
+    """已授權的門市名稱（印在報表最上面）。"""
+    from ..license import store_name
+    return store_name(conn)
+
+
 def _month_range(year, month):
     return date(year, month, 1), date(year, month, monthrange(year, month)[1])
 
@@ -153,7 +159,7 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
         "on_leave_count": len(on_leave),
         "rentals": rentals, "rental_totals": rental_totals,
         "overview": None if (teacher_id or student_id) else store_overview(conn, year, month, now),
-        "generated_at": clock.ts(now), "generated_by": generated_by,
+        "generated_at": clock.ts(now), "generated_by": generated_by, "store": _store(conn),
         "audit_chain_ok": audit.verify_chain(conn) is None,
         "audit_fingerprint": audit.fingerprint(conn),
     }
@@ -180,7 +186,7 @@ def teacher_week(conn, teacher_id, any_day, today=None):
             "room": r["room"], "status": STATUS_LABELS[r["status"]], "remaining": remaining[r["student_id"]]}
     teacher = conn.execute("SELECT name FROM teachers WHERE id = ?", (teacher_id,)).fetchone()[0]
     return {"teacher": teacher, "days": [x.isoformat() for x in days], "slots": slots(conn), "grid": grid,
-            "as_of": today.isoformat()}
+            "as_of": today.isoformat(), "store": _store(conn)}
 
 
 # ---------- 全店總覽與查帳 ----------

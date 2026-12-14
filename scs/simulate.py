@@ -618,7 +618,7 @@ def generate(path, now=None, seed=7, progress=None, license_from=None, n_student
         if license_from and Path(license_from).exists():
             import sqlite3
             src = sqlite3.connect(f"file:{license_from}?mode=ro", uri=True)
-            for key in ("license_key", "license_blob", "crl_blob", "crl_last_success"):
+            for key in ("license_key", "store_name", "license_blob", "crl_blob", "crl_last_success"):
                 row = src.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
                 if row:
                     db.set_setting(conn, key, row[0])

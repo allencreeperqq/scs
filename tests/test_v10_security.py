@@ -97,9 +97,9 @@ class TestBackupEncryption(Base):                                     # S4
         usb = self.dir / "usb"
         path, err = backup.run_daily(self.file_conn, keep=30, extra_dir=str(usb), now=T0)
         self.assertIsNone(err)
-        enc = usb / "DreamON備份" / (path.name + ".enc")
+        enc = usb / "SSMC備份" / (path.name + ".enc")
         self.assertTrue(enc.exists())
-        self.assertFalse((usb / "DreamON備份" / path.name).exists())
+        self.assertFalse((usb / "SSMC備份" / path.name).exists())
         raw = enc.read_bytes()
         self.assertTrue(raw.startswith(backup_crypto.MAGIC))
         self.assertNotIn(b"SQLite format 3", raw)
@@ -121,7 +121,7 @@ class TestBackupEncryption(Base):                                     # S4
     def test_truncated_or_tampered_backup_rejected(self):
         usb = self.dir / "usb"
         path, _ = backup.run_daily(self.file_conn, keep=30, extra_dir=str(usb), now=T0)
-        enc = usb / "DreamON備份" / (path.name + ".enc")
+        enc = usb / "SSMC備份" / (path.name + ".enc")
         raw = enc.read_bytes()
         bad = self.dir / "bad.enc"
         bad.write_bytes(raw[:-10])
@@ -134,13 +134,13 @@ class TestBackupEncryption(Base):                                     # S4
     def test_password_change_rewraps_and_old_backup_needs_old_password(self):
         usb = self.dir / "usb"
         path, _ = backup.run_daily(self.file_conn, keep=30, extra_dir=str(usb), now=T0)
-        old = usb / "DreamON備份" / (path.name + ".enc")
+        old = usb / "SSMC備份" / (path.name + ".enc")
         root = auth.login(self.file_conn, "boss", ADMIN_PW, now=T0)
         auth.change_password(self.file_conn, root, ADMIN_PW, "new-root-pass-2", now=T0)
         new_pc = db.connect(":memory:")
         backup_crypto.decrypt_file(new_pc, old, self.dir / "a.db", ADMIN_PW)      # 舊備份用舊密碼
         p2, _ = backup.run_daily(self.file_conn, keep=30, extra_dir=str(usb), now=T0 + timedelta(days=1))
-        new = usb / "DreamON備份" / (p2.name + ".enc")
+        new = usb / "SSMC備份" / (p2.name + ".enc")
         backup_crypto.decrypt_file(new_pc, new, self.dir / "b.db", "new-root-pass-2")
         with self.assertRaises(backup_crypto.NeedPassword):
             backup_crypto.decrypt_file(new_pc, new, self.dir / "c.db", ADMIN_PW)
@@ -150,13 +150,13 @@ class TestBackupEncryption(Base):                                     # S4
         usb = self.dir / "usb"
         path, err = backup.run_daily(self.file_conn, keep=30, extra_dir=str(usb), now=T0)
         self.assertIn("請最高管理員登入一次", err)
-        self.assertTrue((usb / "DreamON備份" / path.name).exists())
+        self.assertTrue((usb / "SSMC備份" / path.name).exists())
 
     def test_rotation_counts_encrypted_files(self):
         usb = self.dir / "usb"
         for d in range(5):
             backup.run_daily(self.file_conn, keep=3, extra_dir=str(usb), now=T0 + timedelta(days=d))
-        self.assertEqual(len(list((usb / "DreamON備份").glob("*.enc"))), 3)
+        self.assertEqual(len(list((usb / "SSMC備份").glob("*.enc"))), 3)
 
 
 class TestAuditAnchorAndVersionFloor(Base):                           # S5、S6

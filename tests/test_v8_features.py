@@ -190,7 +190,7 @@ class TestAgreementDialog(Base):
 
 class TestUpdateFeed(Base):
     def feed(self, version="9.9.0", min_runtime=1, url=None, size=100, sha="a" * 64, key=None):
-        url = url or f"{update_feed.ALLOWED_PREFIX}v{version}/DreamON-Update-{version}.scsupd"
+        url = url or f"{update_feed.ALLOWED_PREFIX}v{version}/SSMC-Update-{version}.scsupd"
         return sign(key or self.key, {"type": "update_feed", "version": version, "published_at": "2026-12-11 10:00:00",
                                       "notes": "新功能", "min_runtime": min_runtime,
                                       "package": {"name": "x.scsupd", "url": url, "sha256": sha, "size": size}})
