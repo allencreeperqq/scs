@@ -13,7 +13,7 @@ from scs import audit, auth, backup, db, guard
 from scs.errors import AuthError, ConflictError, PermissionDenied, ValidationError
 from scs.reports import data, render
 from scs.services import admin, attendance, lessons, payments, rentals, review, people
-from tests.helpers import ADMIN_PW, STAFF_PW, T0, Base, make_license
+from tests.helpers import ADMIN_PW, STAFF_PW, STORE, T0, Base, make_store_key
 from tools.license_tool import Registry, build_crl, sign
 
 
@@ -26,9 +26,8 @@ class TestClockAndOffline(Base):
         self.assertEqual(lic.check(self.conn, datetime(2026, 12, 5, 9, 0)).state, lic.CLOCK_ROLLBACK)
 
     def test_offline_never_locks(self):                                       # v0.8 取消離線天數限制
-        url = "https://example.invalid/revocation.txt"
-        for days in (10, 15, 300):          # 測試授權 2027-12-31 到期，取到期前
-            st = lic.check(self.conn, T0 + timedelta(days=days), url=url)
+        for days in (10, 15, 300):
+            st = lic.check(self.conn, T0 + timedelta(days=days))
             self.assertTrue(st.ok, days)
 
 
@@ -125,7 +124,7 @@ class TestBackup(Base):
         self.fconn = db.connect(self.tmp / "scs.db")
         auth.create_admin(self.fconn, "root", "老闆", ADMIN_PW, now=T0)
         self.root = auth.login(self.fconn, "root", ADMIN_PW, now=T0)
-        lic.import_license(self.fconn, self.root, make_license(self.key), now=T0)
+        lic.import_license_key(self.fconn, self.root, make_store_key(self.key), STORE, now=T0)
         self.addCleanup(self.fconn.close)
 
     def test_daily_backup_rotation_and_restore(self):                         # 審查 #5

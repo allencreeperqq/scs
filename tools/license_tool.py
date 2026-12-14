@@ -112,23 +112,17 @@ def check_machine(machine):
     return machine
 
 
-def issue_key(key, registry, customer, machine=None, now=None):
-    """產生授權金鑰（永久授權）。回傳 (金鑰文字, 登記簿紀錄)。
-
-    預設綁門市名稱（customer，v1.1.1）；給 machine 則產生 v1.1.0 綁機器碼的金鑰（只留給測試用）。"""
+def issue_key(key, registry, customer, now=None):
+    """產生門市授權金鑰（永久授權、綁門市名稱、不綁電腦）。回傳 (金鑰文字, 登記簿紀錄)。"""
     customer = keycode.store_display(customer)
     if not customer:
         raise SystemExit("請輸入門市名稱")
     now = now or datetime.now()
     serial = 1 + max((l.get("serial", 0) for l in registry.licenses), default=0)
     data = keycode.license_data(serial)
-    if machine:
-        machine = check_machine(machine)
-        text = keycode.make(key, keycode.LICENSE, machine, data)
-    else:
-        text = keycode.make(key, keycode.STORE, keycode.store_binding(customer), data)
-    entry = {"license_id": keycode.license_id(data), "serial": serial, "kind": "key" if machine else "store",
-             "customer": customer, "machine": machine, "issued_at": now.date().isoformat(), "expires_on": None, "key": text,
+    text = keycode.make(key, keycode.STORE, keycode.store_binding(customer), data)
+    entry = {"license_id": keycode.license_id(data), "serial": serial, "kind": "store",
+             "customer": customer, "machine": None, "issued_at": now.date().isoformat(), "expires_on": None, "key": text,
              "revoked": False, "revoked_at": None, "reason": None}
     registry.licenses.append(entry)
     registry.save()
@@ -226,7 +220,7 @@ def cmd_set_url(a):
 
 def cmd_issue(a):
     key_path, reg_path = paths(a)
-    text, entry = issue_key(load_key(key_path), Registry(reg_path), a.customer, a.machine)
+    text, entry = issue_key(load_key(key_path), Registry(reg_path), a.customer)
     print(f"已產生 {entry['license_id']}：門市名稱「{entry['customer']}」（永久授權、不綁電腦）\n\n授權金鑰：\n{text}\n\n"
           f"把門市名稱「{entry['customer']}」和整串金鑰一起傳給門市：第一次設定時輸入，"
           "或由最高管理員在「系統管理 → 授權」輸入後按「啟用授權」。")
@@ -241,7 +235,8 @@ def cmd_list(a):
     if reg.data.get("all_ended"):
         print(f"★ 已發布「全部停止更新維護」（{reg.data.get('all_ended_at')}）")
     for l in reg.licenses:
-        state = ("停止維護" if l["revoked"] or reg.data.get("all_ended") else
+        state = ("舊制停用" if l.get("kind") != "store" else
+                 "停止維護" if l["revoked"] or reg.data.get("all_ended") else
                  "維護到期" if l.get("expires_on") and l["expires_on"] < today else "有效")
         print(f"{l['license_id']}  {state:<4}  {l['customer']}  { {'store': '門市金鑰', 'key': '機器金鑰'}.get(l.get('kind'), '舊版授權檔')}"
               f"" + (f"  機器 {l['machine']}" if l.get('machine') else "") + (f"  停止原因：{l['reason']}" if l["revoked"] else ""))
@@ -296,7 +291,6 @@ def main():
     u.set_defaults(f=cmd_set_url)
     i = sub.add_parser("issue", help="產生授權金鑰（永久授權）")
     i.add_argument("--customer", required=True)
-    i.add_argument("--machine", help=argparse.SUPPRESS)        # v1.1.0 綁機器碼的金鑰（已不使用）
     i.set_defaults(f=cmd_issue)
     sub.add_parser("list", help="列出產生過的授權").set_defaults(f=cmd_list)
     sub.add_parser("end-all", help="全部停止更新維護").set_defaults(f=cmd_all)

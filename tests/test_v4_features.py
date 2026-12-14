@@ -83,12 +83,13 @@ class TestLicenseToolHelpers(unittest.TestCase):
     def test_status(self):
         from tools.license_gui import machine_ok, status_of
         reg = type("R", (), {"data": {}})()
-        lic = {"revoked": False}
+        lic = {"revoked": False, "kind": "store"}
         self.assertEqual(status_of(lic, reg)[0], "維護中")
         lic["revoked"] = True
         self.assertEqual(status_of(lic, reg)[0], "已停止維護")
         reg.data["all_ended"] = True
-        self.assertEqual(status_of({"revoked": False}, reg)[0], "已停止維護")
+        self.assertEqual(status_of({"revoked": False, "kind": "store"}, reg)[0], "已停止維護")
+        self.assertEqual(status_of({"revoked": False, "kind": "key"}, reg)[0], "已停用（舊制）")
         self.assertTrue(machine_ok("abcd1234abcd1234"))
         self.assertFalse(machine_ok("abcd1234"))
 

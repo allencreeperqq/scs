@@ -1,4 +1,4 @@
-"""顯示本機機器碼＋「複製」按鈕（系統管理 → 授權、首頁的「尚未取得授權」都用）。"""
+"""顯示本機機器碼＋「複製」按鈕（登入畫面的開發者備援帳號用；授權金鑰已不綁電腦）。"""
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QPushButton, QWidget
 
 from scs import license as lic

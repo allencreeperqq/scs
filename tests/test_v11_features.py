@@ -28,9 +28,9 @@ class TestKeyFormat(Base):
     def test_license_key_and_support_key_not_interchangeable(self):
         s, _ = support.new_key(self.key, ME, now=T0)
         with self.assertRaisesRegex(ValidationError, "備援金鑰"):
-            lic.import_license_key(self.conn, self.admin, s, now=T0, this_machine=ME)
+            lic.import_license_key(self.conn, self.admin, s, STORE, now=T0)
         with self.assertRaisesRegex(AuthError, "授權金鑰"):
-            support.unlock(self.conn, make_key(self.key, 1, ME), now=T0, this_machine=ME)
+            support.unlock(self.conn, make_store_key(self.key), now=T0, this_machine=ME)
 
     def test_key_license_is_perpetual_and_survives_restart(self):
         st = lic.check(self.conn, datetime(2045, 1, 1, 9, 0))
@@ -45,11 +45,11 @@ class TestStoreKey(Base):
     def test_store_key_any_machine_and_name_tolerance(self):
         k = make_store_key(self.key, "Allegro 音樂教室  本店", serial=7)
         for typed in ("Allegro 音樂教室 本店", "  ａｌｌｅｇｒｏ　音樂教室   本店 ", "ALLEGRO 音樂教室 本店"):
-            lid, name = lic.verify_license_key(k, typed, this_machine="ffff0000ffff0000")
+            lid, name = lic.verify_license_key(k, typed)
             self.assertEqual(lid, "K-000007")
         lic.import_license_key(self.conn, self.admin, k, "Allegro 音樂教室 本店", now=T0)
         self.assertEqual(lic.store_name(self.conn), "Allegro 音樂教室 本店")
-        st = lic.check(self.conn, T0, this_machine="1234123412341234")      # 換電腦也有效
+        st = lic.check(self.conn, T0)                                       # 不綁電腦
         self.assertTrue(st.ok)
         self.assertEqual(st.payload["store_name"], "Allegro 音樂教室 本店")
 
@@ -71,9 +71,8 @@ class TestStoreKey(Base):
         from scs import keycode
         store_k = make_store_key(self.key, ME)              # 把機器碼當門市名稱也不能拿來當機器金鑰
         self.assertIsNone(keycode.verify(lic.PUBLIC_KEY_B64, store_k, keycode.LICENSE, ME))
-        with self.assertRaises(ValidationError):
-            lic.import_license_key(self.conn, self.admin, make_key(self.key, 2, ME), ME, now=T0,
-                                   this_machine="ffff0000ffff0000")
+        with self.assertRaisesRegex(ValidationError, "舊制"):              # v1.1.3：綁機器碼的金鑰停用
+            lic.import_license_key(self.conn, self.admin, make_key(self.key, 2, ME), ME, now=T0)
 
     def test_setup_activation_and_tool(self):
         from tools.license_tool import Registry, issue_key

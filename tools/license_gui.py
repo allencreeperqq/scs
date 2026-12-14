@@ -32,6 +32,8 @@ def b64d(s):
 
 
 def status_of(lic, reg):
+    if lic.get("kind") != "store":
+        return "已停用（舊制）", "#888888"           # v1.1.3 起門市程式只接受門市授權金鑰
     if lic["revoked"] or reg.data.get("all_ended"):
         return "已停止維護", "#c0392b"
     return "維護中", "#1e8449"
@@ -179,8 +181,9 @@ class LicenseWindow(QMainWindow):
         l = self.selected()
         if not l:
             return
-        if not l.get("key"):
-            QMessageBox.information(self, "舊版授權", "這是 v1.0.x 的舊版授權檔，沒有金鑰。需要的話請重新產生授權金鑰。")
+        if l.get("kind") != "store":
+            QMessageBox.information(self, "舊制授權", "這是已停用的舊制授權（舊版授權檔或綁電腦的金鑰），"
+                                    "門市程式不再接受。請用「產生授權金鑰」為這家門市產生新的門市授權金鑰。")
             return
         where = f"機器 {l['machine']}" if l.get("machine") else "門市名稱要輸入一樣"
         KeyDialog("授權金鑰", f"{l['license_id']}：「{l['customer']}」（{where}）", l["key"], self).exec()

@@ -231,10 +231,10 @@ class AdminPage(QWidget):
         rrow.addWidget(rb2)
         rrow.addStretch()
         v.addLayout(rrow)
-        note = QLabel("授權金鑰由開發者依本機機器碼產生，只能在這台電腦使用，永久有效。"
+        note = QLabel("授權金鑰由開發者依門市名稱產生，永久有效、不綁電腦（換電腦或重灌後輸入同一組即可）。"
                       "系統每天會從固定網址「只下載」一次開發者簽章的維護狀態清單，不會上傳任何資料。"
                       "開發者停止更新維護後，本軟體仍可正常使用，只是不能再更新程式。"
-                      "還沒輸入授權金鑰、或金鑰不屬於這台電腦（例如重灌 Windows）時，系統為唯讀模式。")
+                      "還沒輸入授權金鑰、門市名稱與金鑰對不上，或仍是舊制授權時，系統為唯讀模式。")
         note.setWordWrap(True)
         v.addWidget(note)
 

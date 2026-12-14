@@ -441,10 +441,10 @@ class TestContractDrivenRules(Base):
         self.addCleanup(tmp.cleanup)
         reg = Registry(Path(tmp.name) / "r.json")
         from tools.license_tool import issue_key
-        key, p = issue_key(self.key, reg, "測試教室", lic.machine_id(), now=T0)
+        key, p = issue_key(self.key, reg, "測試教室", now=T0)
         set_revoked(reg, p["license_id"], True)
         lic.apply_revocation_list(self.conn, build_crl(self.key, reg, now=T0)[0], now=T0)
-        lic.import_license_key(self.conn, self.admin, key, now=T0)         # 重灌後重新輸入
+        lic.import_license_key(self.conn, self.admin, key, "測試教室", now=T0)   # 重灌後重新輸入
         st = lic.check(self.conn, T0)
         self.assertTrue(st.ended and st.usable)
 

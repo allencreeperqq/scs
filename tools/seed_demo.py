@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scs import auth, db, license as lic  # noqa: E402
 from scs.services import attendance, leave, lessons, payments, people  # noqa: E402
-from tools.license_tool import load_key, sign  # noqa: E402
+from tools.license_tool import load_key  # noqa: E402
 
 ADMIN = ("demo_admin", "老闆（展示）", "demo-admin-1234")
 STAFF = ("demo_staff", "櫃台小美（展示）", "demo-staff-1234")
@@ -34,10 +34,10 @@ def main():
     today = now.date()
     auth.create_admin(conn, *ADMIN)
     admin = auth.login(conn, ADMIN[0], ADMIN[2])
-    blob = sign(load_key(a.key), {"type": "license", "license_id": "DEMO", "customer": "展示門市", "machine": "*",
-                                  "issued_at": today.isoformat(),
-                                  "expires_on": None, "features": ["all"]})
-    lic.import_license(conn, admin, blob)
+    from scs import keycode
+    store = "展示音樂教室"
+    lic.import_license_key(conn, admin, keycode.make(load_key(a.key), keycode.STORE, keycode.store_binding(store),
+                                                     keycode.license_data(999999)), store)
     auth.create_staff(conn, admin, *STAFF)
     staff = auth.login(conn, STAFF[0], STAFF[2])
 

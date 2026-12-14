@@ -217,18 +217,25 @@ class TestDailyReview(Base):
 
 
 class TestLicense(Base):
-    def test_legacy_expired_license_means_maintenance_ended_but_fully_usable(self):   # v0.8 舊版授權檔
+    def test_old_licenses_disabled_until_store_key_entered(self):          # v1.1.3：舊制授權全部停用
         import scs.license as lic
-        from tests.helpers import make_license
-        self.conn.execute("DELETE FROM settings WHERE key = 'license_key'")
-        lic.import_license(self.conn, self.admin, make_license(self.key), now=T0)
-        self.assertTrue(lic.check(self.conn, T0).ok)                       # 舊版授權檔升級後仍有效
-        later = datetime(2028, 1, 1, 10, 0)
-        st = lic.check(self.conn, later)
-        self.assertEqual(st.state, lic.EXPIRED)
-        self.assertTrue(st.ended and st.usable and not st.ok)
-        people.create_student(self.conn, self.staff, "新生", now=later)        # 仍可新增
-        self.assertTrue(people.search_students(self.conn, "新生"))
+        from scs.db import get_setting, set_setting
+        from tests.helpers import STORE, make_key, make_license, make_store_key
+        self.conn.execute("DELETE FROM settings WHERE key IN ('license_key', 'store_name')")
+        set_setting(self.conn, "license_blob", make_license(self.key, expires_on=None))   # v1.0.x 授權檔／雲端授權
+        self.assertEqual(lic.check(self.conn, T0).state, lic.OLD)
+        set_setting(self.conn, "license_key", make_key(self.key))                     # v1.1.0 綁機器碼的金鑰
+        self.assertEqual(lic.check(self.conn, T0).state, lic.OLD)
+        self.assertEqual(lic.store_name(self.conn), "")
+        with self.assertRaises(ReadOnlyError):
+            people.create_student(self.conn, self.staff, "新生", now=T0)
+        self.assertTrue(people.search_students(self.conn, "王"))                     # 仍可讀
+        with self.assertRaisesRegex(ValidationError, "舊制"):
+            lic.import_license_key(self.conn, self.admin, make_key(self.key), STORE, now=T0)
+        lic.import_license_key(self.conn, self.admin, make_store_key(self.key), STORE, now=T0)
+        self.assertTrue(lic.check(self.conn, T0).ok)
+        self.assertFalse(get_setting(self.conn, "license_blob"))                     # 舊授權檔一併清掉
+        people.create_student(self.conn, self.staff, "新生", now=T0)
 
     def test_missing_license_is_read_only_but_readable(self):
         self.conn.execute("DELETE FROM settings WHERE key = 'license_key'")
@@ -237,14 +244,14 @@ class TestLicense(Base):
         self.assertTrue(people.search_students(self.conn, "王"))   # 仍可讀
 
     def test_tampered_or_foreign_key(self):
-        from tests.helpers import make_key
+        from tests.helpers import STORE, make_store_key
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         import scs.license as lic
         from scs.db import get_setting, set_setting
-        with self.assertRaisesRegex(ValidationError, "不正確"):          # 不是開發者的私鑰簽的
-            lic.import_license_key(self.conn, self.admin, make_key(Ed25519PrivateKey.generate()), now=T0)
+        with self.assertRaisesRegex(ValidationError, "對不上"):          # 不是開發者的私鑰簽的
+            lic.import_license_key(self.conn, self.admin, make_store_key(Ed25519PrivateKey.generate()), STORE, now=T0)
         with self.assertRaisesRegex(ValidationError, "長度"):            # 少貼幾個字
-            lic.import_license_key(self.conn, self.admin, make_key(self.key)[:-7], now=T0)
+            lic.import_license_key(self.conn, self.admin, make_store_key(self.key)[:-7], STORE, now=T0)
         good = get_setting(self.conn, "license_key")
         bad = good[:20] + ("A" if good[20] != "A" else "B") + good[21:]
         set_setting(self.conn, "license_key", bad)
@@ -259,9 +266,9 @@ class TestLicense(Base):
 
     def test_staff_cannot_import_license(self):
         import scs.license as lic
-        from tests.helpers import make_key
+        from tests.helpers import STORE, make_store_key
         with self.assertRaises(PermissionDenied):
-            lic.import_license_key(self.conn, self.staff, make_key(self.key), now=T0)
+            lic.import_license_key(self.conn, self.staff, make_store_key(self.key), STORE, now=T0)
 
 
 class TestAuthAndAudit(Base):

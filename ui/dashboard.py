@@ -160,10 +160,8 @@ class Dashboard(QWidget):
             lab.setStyleSheet(f"color:{scs.RED};font-weight:bold;")
         v.addWidget(lab)
         from scs import license as lic
-        if st.license.state in (lic.MISSING, lic.INVALID, lic.WRONG_MACHINE):
-            from ui.machine_code import MachineCodeRow
-            v.addWidget(QLabel("本機機器碼（傳給開發者取得授權金鑰，再到「系統管理 → 授權」貼上）："))
-            v.addWidget(MachineCodeRow(self))
+        if st.license.state in (lic.MISSING, lic.INVALID, lic.WRONG_MACHINE, lic.OLD):
+            v.addWidget(QLabel("請向開發者取得「門市名稱＋授權金鑰」，由最高管理員到「系統管理 → 授權」輸入。"))
         if st.license.state == lic.CLOCK_ROLLBACK and s.can("unlock"):
             b = QPushButton("電腦時間已校正，解除鎖定")
             b.setProperty("kind", "primary")

@@ -21,8 +21,8 @@ class TestRevocation(Base):
         super().setUp()
         self.tmp = tempfile.TemporaryDirectory()
         self.reg = Registry(pathlib.Path(self.tmp.name) / "registry.json")
-        key, self.entry = issue_key(self.key, self.reg, "測試教室", lic.machine_id(), now=T0)
-        lic.import_license_key(self.conn, self.admin, key, now=T0)
+        key, self.entry = issue_key(self.key, self.reg, "測試教室", now=T0)
+        lic.import_license_key(self.conn, self.admin, key, "測試教室", now=T0)
         self.lid = self.entry["license_id"]
 
     def tearDown(self):
@@ -82,7 +82,7 @@ class TestRevocation(Base):
         self.assertFalse(lic.apply_revocation_list(self.conn, forged, now=T0)[0])
         self.assertFalse(lic.apply_revocation_list(self.conn, get_setting(self.conn, "license_key"), now=T0)[0])
         with self.assertRaises(ValidationError):   # 撤銷清單不能當授權金鑰
-            lic.import_license_key(self.conn, self.admin, self.crl(T0), now=T0)
+            lic.import_license_key(self.conn, self.admin, self.crl(T0), "測試教室", now=T0)
         self.assertTrue(lic.check(self.conn, T0).ok)
         self.assertTrue(get_setting(self.conn, "crl_last_error"))
 
@@ -90,18 +90,17 @@ class TestRevocation(Base):
         lic.apply_revocation_list(self.conn, self.crl(T0 + timedelta(days=5)), now=T0)
         self.assertEqual(lic.check(self.conn, T0).state, lic.CLOCK_ROLLBACK)
 
-    def test_revoked_license_importable_but_other_machine_not(self):      # 契約：停止維護的授權仍有效
+    def test_revoked_license_importable_but_other_store_not(self):        # 契約：停止維護的授權仍有效
         set_revoked(self.reg, self.lid, True)
         lic.apply_revocation_list(self.conn, self.crl(T0), now=T0)
-        key2, _ = issue_key(self.key, self.reg, "測試教室", lic.machine_id(), now=T0)
-        lic.import_license_key(self.conn, self.admin, key2, now=T0)       # 重灌後重新輸入
+        key2, _ = issue_key(self.key, self.reg, "測試教室", now=T0)
+        lic.import_license_key(self.conn, self.admin, key2, "測試教室", now=T0)   # 重新產生的金鑰
         self.assertTrue(lic.check(self.conn, T0).ok)                      # 新金鑰（新編號）不在清單上
-        lic.import_license_key(self.conn, self.admin, self.entry["key"], now=T0)
+        lic.import_license_key(self.conn, self.admin, self.entry["key"], "測試教室", now=T0)   # 重灌後輸入原金鑰
         self.assertTrue(lic.check(self.conn, T0).ended)
-        other, _ = issue_key(self.key, self.reg, "別家店", "ffff0000ffff0000", now=T0)
-        with self.assertRaisesRegex(ValidationError, "這台電腦"):
-            lic.import_license_key(self.conn, self.admin, other, now=T0)
-        self.assertEqual(lic.check(self.conn, T0, this_machine="ffff0000ffff0000").state, lic.WRONG_MACHINE)
+        other, _ = issue_key(self.key, self.reg, "別家店", now=T0)
+        with self.assertRaisesRegex(ValidationError, "對不上"):
+            lic.import_license_key(self.conn, self.admin, other, "測試教室", now=T0)
 
     def test_perpetual_no_expiry_warning(self):
         far = datetime(2040, 1, 1, 9, 0)
