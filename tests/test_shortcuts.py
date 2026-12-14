@@ -61,12 +61,16 @@ class TestShortcutFixWindows(unittest.TestCase):
         ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L); $s.TargetPath=$env:T; "
               "$s.Arguments=$env:A; $s.Save()")
         subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], check=True,
-                       env=dict(os.environ, L=str(path), T=str(target), A=args))
+                       env=dict(os.environ, L=str(path.with_name("mk-tmp.lnk")), T=str(target), A=args))
+        os.replace(path.with_name("mk-tmp.lnk"), path)          # WScript.Shell 不能直接存中文檔名（英文系統）
 
     def read_lnk(self, path):
+        tmp = path.with_name("rd-tmp.lnk")
+        shutil.copyfile(path, tmp)
+        self.addCleanup(lambda: tmp.exists() and tmp.unlink())
         ps = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L); $s.IconLocation"
         return subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], check=True, capture_output=True,
-                              text=True, env=dict(os.environ, L=str(path))).stdout.strip()
+                              text=True, env=dict(os.environ, L=str(tmp))).stdout.strip()
 
     def test_real_shortcuts(self):
         tmp = Path(tempfile.mkdtemp())
@@ -92,6 +96,7 @@ class TestShortcutFixWindows(unittest.TestCase):
         self.assertTrue((progs / new / f"{new}.lnk").exists())
         self.assertIn("ssmc-test.ico", self.read_lnk(desk / f"{new}.lnk"))
         self.assertNotIn("ssmc-test.ico", self.read_lnk(desk / "別的程式.lnk"))      # 別的程式的捷徑不動
+        self.assertEqual(sorted(p.name for p in desk.iterdir() if p.name.startswith("ssmc-tmp")), [])  # 暫存檔有清掉
 
 
 if __name__ == "__main__":

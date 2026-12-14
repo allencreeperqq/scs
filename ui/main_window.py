@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
@@ -284,7 +285,10 @@ class MainWindow(QMainWindow):
             page.refresh()
 
     def update_status(self):
-        st = guard.status(self.conn)
+        try:
+            st = guard.status(self.conn)
+        except sqlite3.ProgrammingError:          # 資料庫已關閉（程式結束中），計時器晚到一步
+            return
         self.update_badges(st)
         reasons = st.reasons()
         warns = getattr(self, "security_warnings", [])

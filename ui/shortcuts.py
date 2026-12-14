@@ -37,10 +37,17 @@ $n = 0
 foreach ($d in @($desk, $newDir)) {
   if (-not (Test-Path -LiteralPath $d)) { continue }
   foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter *.lnk)) {
-    $l = $sh.CreateShortcut($f.FullName)
-    if ($l.TargetPath -ine $exe) { continue }
-    $l.IconLocation = "$ico,0"
-    $l.Save()
+    # WScript.Shell 只認系統字碼頁：中文檔名（例如「（模擬資料）」）在非中文系統會存檔失敗，
+    # 所以先複製成英數暫存檔名來讀寫，改好再蓋回原檔
+    $tmp = Join-Path $d ('ssmc-tmp-' + [guid]::NewGuid().ToString('N') + '.lnk')
+    Copy-Item -LiteralPath $f.FullName -Destination $tmp
+    try {
+      $l = $sh.CreateShortcut($tmp)
+      if ($l.TargetPath -ine $exe) { continue }
+      $l.IconLocation = "$ico,0"
+      $l.Save()
+      Copy-Item -LiteralPath $tmp -Destination $f.FullName -Force
+    } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     $n++
     foreach ($o in $olds) {
       if ($f.BaseName.StartsWith($o)) {
