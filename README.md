@@ -29,7 +29,7 @@
 1. 下載 `DreamON-Setup-<版本>.exe`（GitHub 專案的 **Releases** 頁面，見下方「產生安裝檔」）
 2. 直接執行。不需要系統管理員權限，會安裝到 `%LOCALAPPDATA%\Programs\SCS`，並建立開始功能表與桌面捷徑
 3. 安裝檔目前沒有程式碼簽章，Windows 可能顯示「Windows 已保護您的電腦」：按 **其他資訊 → 仍要執行**
-4. 第一次開啟時設定最高管理員，然後到「系統管理 → 授權 → 匯入授權檔」
+4. 第一次開啟時設定最高管理員，然後到「系統管理 → 授權」貼上開發者給的授權金鑰
 
 資料庫在 `%LOCALAPPDATA%\SCS\scs.db`，錯誤紀錄在同一個資料夾的 `error.log`。
 **升級新版直接執行新的安裝檔即可；解除安裝也不會刪除資料庫。**
@@ -156,11 +156,10 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 維護狀態清單（程式內部與授權工具舊稱「撤銷清單」）：`https://allencreeperqq.github.io/dreamon-license/revocation.txt`
 （公開儲存庫 `allencreeperqq/dreamon-license`，本機副本在 `~/.scs/pages`）。門市程式每天只下載這個檔案並驗證開發者簽章，**不上傳任何資料**。
 
-- 停止某門市的更新維護（從 GitHub 下架）：授權工具選取授權 →「停止更新維護（選取的授權）」→ 會詢問並「發布維護狀態清單到 GitHub Pages」。
+- 停止某門市的更新維護：授權工具選取授權 →「停止更新維護（選取的）」；全部門市：「全部停止更新維護…」。都會自動發布維護狀態清單。
   門市一天內下載到後，每次開啟程式顯示「開發者已經停止更新維護該系統，本軟體仍可正常使用」，按確定後**仍可使用全部功能**，
-  只是不能再更新；設定頁最下方也註明同一句話。有維護到期日的授權到期後也一樣
-- 被標示停止更新維護的授權檔仍是有效的授權檔：重灌後可以再匯入（契約第四條第五項）
-- 停止更新維護後若要讓門市能換電腦，可另外簽發一份不綁電腦（`--machine "*"`）的授權檔，並馬上標示停止更新維護（契約第四條第六項）
+  只是不能再更新；設定頁的程式更新與最下方也用紅字註明
+- 被標示停止更新維護的授權金鑰仍然有效：重灌後可以再輸入（契約第四條第五項）
 - 連不上網路不影響使用（v0.8 起取消 14 天離線限制）
 - 門市長期沒網路：用授權工具產生維護狀態清單檔，帶到門市「系統管理 → 授權 → 匯入維護狀態清單檔」
 - 資料庫不可放在網路共用資料夾（SQLite WAL 模式不支援）
@@ -194,28 +193,31 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 輸入救援碼與新密碼即可。用過的救援碼會作廢並馬上換一組新的；最高管理員也可在「系統管理 → 授權」重新產生。
 資料庫只存救援碼的雜湊；連續輸錯 5 次後每次要等越來越久。
 
-**救援碼也遺失**：在同一個視窗切到「用開發者重設檔」，把機器碼給開發者；開發者用授權工具「產生最高管理員重設檔」
-（或 `python tools/license_tool.py reset-root --machine <機器碼>`），重設檔 72 小時內有效、只能用一次。
+**救援碼也遺失、或忘記其他帳號密碼：開發者備援帳號（v1.1.0）**：
+1. 門市在登入畫面的帳號輸入 `dreamon`、按登入，視窗會顯示本機機器碼，傳給開發者
+2. 開發者確認身分後，用授權工具「產生開發者備援金鑰」（或 `python tools/license_tool.py support --machine <機器碼>`），
+   金鑰只能在那台電腦用、預設 24 小時內有效、只能用一次
+3. 門市貼上金鑰 → 帳號救援選單：可以修改任何帳號（含最高管理員）的登入帳號與密碼，同時重新啟用帳號、解除登入鎖定
+
+每個動作都寫進稽核紀錄與月報摘要。資料庫裡沒有萬用密碼；金鑰是開發者私鑰的簽章，原始碼公開也偽造不了。
 
 以任何方式重設密碼後，以前加密的報表 PDF 仍要用當時的密碼打開。
 
 ## 授權（開發端）
 
-**雲端授權（v1.0.1 起，建議）**：
+**授權金鑰（v1.1.0 起）**：
 1. 門市安裝後，把「系統管理 → 授權」（或首頁）顯示的 16 碼機器碼用「複製機器碼」傳給你
-2. 授權工具「＋ 簽發新授權」→ 填客戶名稱、貼上機器碼、選期限 → 保持勾選「發布到 GitHub」→「簽發」
-3. 門市電腦連上網路，幾分鐘內自動啟用（跳出「授權已啟用」）；也可以按「立即檢查授權與維護狀態」
+2. 授權工具「＋ 產生授權金鑰」→ 填客戶名稱、貼上機器碼 → 複製金鑰傳給門市
+3. 最高管理員在「系統管理 → 授權」貼上金鑰，按「啟用授權」。不需要網路，永久有效
 
-授權會放進 `https://allencreeperqq.github.io/dreamon-license/licenses.txt`（和維護狀態清單同一個儲存庫，本機副本 `~/.scs/pages`）。
-公開清單不含門市名稱，機器碼只放雜湊；同時也會在 `~/SCS授權檔/` 留一份授權檔，沒有網路的門市可以用「匯入授權檔（離線）」。
-已經簽發過的授權，選取後按「發布選取的授權到 GitHub」即可改成雲端授權。
-
+金鑰綁定機器碼（換電腦或重灌 Windows 後機器碼會變，要重新產生）。v1.0.x 的雲端授權已取消：
+已用舊版授權檔或雲端授權啟用的門市，升級後授權仍然有效，不必重新輸入。
 
 **視窗版（推薦）**：應用程式選單「DreamON 授權工具」，或執行 `license_app/dreamon-license`。
-可看到每份授權「有效到何時」、簽發、撤銷、產生撤銷清單、檢查授權檔。重新打包：
+產生授權金鑰、查看金鑰、停止／恢復更新維護（單一門市或全部）、產生開發者備援金鑰。重新打包：
 
 ```bash
-.venv/bin/pyinstaller --noconfirm --onefile --windowed --name dreamon-license --add-data "$PWD/ui/assets/scs.png:ui/assets" --paths . --hidden-import scs.license --hidden-import scs.license_key --distpath license_app tools/license_gui.py
+.venv/bin/pyinstaller --noconfirm --onefile --windowed --name dreamon-license --add-data "$PWD/ui/assets/scs.png:ui/assets" --paths . --hidden-import scs.license --hidden-import scs.license_key --hidden-import scs.keycode --hidden-import scs.support --distpath license_app tools/license_gui.py
 ```
 
 **指令版**：
@@ -225,13 +227,15 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -t . -v
 ```bash
 python tools/license_tool.py genkey                      # 第一次：產生金鑰
 python tools/license_tool.py set-url https://example.github.io/scs/revocation.txt   # 撤銷清單網址
-python tools/license_tool.py issue --customer 門市名稱 --machine <機器碼>   # 不限期，直到撤銷
+python tools/license_tool.py issue --customer 門市名稱 --machine <機器碼>   # 印出授權金鑰（永久）
 python tools/license_tool.py list
-python tools/license_tool.py revoke <授權編號> --reason 合約終止
-python tools/license_tool.py publish-crl --out revocation.txt   # 產生後上傳到 set-url 的網址
+python tools/license_tool.py revoke <授權編號> --reason 合約終止   # 某一家停止更新維護
+python tools/license_tool.py end-all                     # 全部停止更新維護（resume-all 取消）
+python tools/license_tool.py publish-crl --push          # 發布維護狀態清單到 GitHub Pages
+python tools/license_tool.py support --machine <機器碼>   # 開發者備援金鑰（門市忘記帳號密碼）
 ```
 
-門市在「系統管理 → 授權」可看到機器碼、匯入授權檔、查看維護狀態清單下載狀態。授權預設不限期，開發者標示停止更新維護（並發布清單）後不能再更新，但仍可正常使用；未匯入有效授權時，系統為唯讀模式。
+門市在「系統管理 → 授權」可看到機器碼、輸入授權金鑰、查看維護狀態清單下載狀態。授權永久有效，開發者標示停止更新維護（並發布清單）後不能再更新，但仍可正常使用；還沒輸入有效的授權金鑰時，系統為唯讀模式。
 
 ## 授權使用契約
 

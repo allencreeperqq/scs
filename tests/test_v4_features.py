@@ -80,18 +80,17 @@ class TestTeacherColorAndPrefs(Base):
 
 
 class TestLicenseToolHelpers(unittest.TestCase):
-    def test_status_and_valid_until(self):
-        from tools.license_gui import status_of, valid_until_text
-        today = date(2026, 12, 2)
-        lic = {"revoked": False, "expires_on": None, "revoked_at": None}
-        self.assertEqual(status_of(lic, today)[0], "有效")
-        self.assertEqual(valid_until_text(lic, today), "不限期（直到撤銷）")
-        lic["expires_on"] = "2026-12-31"
-        self.assertEqual(valid_until_text(lic, today), "2026-12-31（剩 29 天）")
-        lic["expires_on"] = "2026-11-30"
-        self.assertEqual(status_of(lic, today)[0], "已過期")
-        lic.update(revoked=True, revoked_at="2026-12-01 10:00:00")
-        self.assertEqual(status_of(lic, today)[0], "已停止維護")
+    def test_status(self):
+        from tools.license_gui import machine_ok, status_of
+        reg = type("R", (), {"data": {}})()
+        lic = {"revoked": False}
+        self.assertEqual(status_of(lic, reg)[0], "維護中")
+        lic["revoked"] = True
+        self.assertEqual(status_of(lic, reg)[0], "已停止維護")
+        reg.data["all_ended"] = True
+        self.assertEqual(status_of({"revoked": False}, reg)[0], "已停止維護")
+        self.assertTrue(machine_ok("abcd1234abcd1234"))
+        self.assertFalse(machine_ok("abcd1234"))
 
 
 @unittest.skipIf(QApplication is None, "未安裝 PySide6")

@@ -1,7 +1,7 @@
 """請假、調課與到期日延長（需求 3、10）。
 
-- 學生事先請假：不扣堂，不延長期限，須在到期日前調課
-- 老師請假：不扣學生堂數，可申請延長到期日，需管理員以上核准
+- 請假：不扣堂；請假本身不會延長期限，須在到期日前調課
+- 申請延長時間（v1.1.0）：任何原因（學生生病、出國、老師請假…）都可申請，每次 7 天、次數不限，需管理員以上核准
 - 課堂開始後才登記請假：需重新輸入密碼並寫原因（避免事後補登）
 """
 from .. import audit, clock
@@ -59,25 +59,39 @@ def request_leave(conn, session, lesson_id, party, leave_type, notify_method, re
     return cur.lastrowid
 
 
-def request_extension(conn, session, leave_request_id, reason, days=DEFAULT_EXTENSION_DAYS, now=None):
-    """老師請假後，申請延長該筆繳費的到期日（待管理員以上核准）。"""
+EXTENSION_REASONS = ("學生生病／受傷", "學生出國／遠行", "家庭因素", "學校考試／課業", "老師請假", "其他")
+EXTENSION_GRACE_DAYS = 30     # 到期後 30 天內仍可申請（核准後作廢的堂數恢復）
+
+
+def request_extension(conn, session, payment_id, category, detail="", now=None):
+    """申請延長某筆繳費的到期日（v1.1.0）：選擇原因（選「其他」必須填寫說明），每次延長 7 天，
+    待管理員以上核准；核准後可以再申請，次數不限。同一筆繳費同時只能有一筆待核准的申請。
+    """
     now = begin(conn, session, "extension_request", now)
-    reason = need(reason, "請填寫延長原因")
-    if not isinstance(days, int) or not 1 <= days <= 60:
-        raise ValidationError("延長天數需介於 1 到 60 天")
-    lr = row_or_error(conn, "SELECT lr.*, l.payment_id FROM leave_requests lr JOIN lessons l ON l.id = lr.lesson_id "
-                      "WHERE lr.id = ?", (leave_request_id,), "找不到請假紀錄")
-    if lr["party"] != "teacher":
-        raise ValidationError("只有老師因素的請假可以申請延長到期日")
-    if conn.execute("SELECT 1 FROM payment_extensions WHERE leave_request_id = ? AND status != 'rejected'",
-                    (leave_request_id,)).fetchone():
-        raise ValidationError("這筆請假已經申請過延長")
+    if category not in EXTENSION_REASONS:
+        raise ValidationError(f"請選擇延長原因：{'、'.join(EXTENSION_REASONS)}")
+    detail = (detail or "").strip()
+    if category == "其他" and not detail:
+        raise ValidationError("原因選「其他」時，請填寫說明")
+    reason = category + (f"：{detail}" if detail else "")
+    p = row_or_error(conn, "SELECT p.*, s.name AS student FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
+                     "JOIN students s ON s.id = e.student_id WHERE p.id = ?", (payment_id,), "找不到繳費紀錄")
+    if p["voided_at"]:
+        raise ValidationError("這筆繳費已經沖銷，不能申請延長")
+    b = payments.balance(conn, payment_id, now.date())
+    if b.total - b.consumed <= 0:
+        raise ValidationError("這筆繳費的堂數已經用完，不需要延長")
+    if (now.date() - b.valid_until).days > EXTENSION_GRACE_DAYS:
+        raise ValidationError(f"這筆繳費已經到期超過 {EXTENSION_GRACE_DAYS} 天，不能再申請延長")
+    if conn.execute("SELECT 1 FROM payment_extensions WHERE payment_id = ? AND status = 'pending'",
+                    (payment_id,)).fetchone():
+        raise ValidationError("這筆繳費已經有一筆延長申請在等待核准")
+    days = DEFAULT_EXTENSION_DAYS
     with transaction(conn):
         cur = conn.execute(
             "INSERT INTO payment_extensions(payment_id, leave_request_id, days, reason, requested_by, requested_at)"
-            " VALUES (?,?,?,?,?,?)", (lr["payment_id"], leave_request_id, days, reason, session.user_id,
-                                      clock.ts(now)))
-        audit.log(conn, session.user_id, "extension.request", "payment", lr["payment_id"],
+            " VALUES (?,?,?,?,?,?)", (payment_id, None, days, reason, session.user_id, clock.ts(now)))
+        audit.log(conn, session.user_id, "extension.request", "payment", payment_id,
                   after={"days": days, "reason": reason}, now=now)
     return cur.lastrowid
 
@@ -103,8 +117,11 @@ def decide_extension(conn, session, extension_id, approve, password, note="", no
         conn.execute("UPDATE payment_extensions SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? "
                      "WHERE id = ?", (status, session.user_id, clock.ts(now), note, extension_id))
         new = payments.valid_until(conn, x["payment_id"])
+        revived = approve and old < now.date() <= new
+        if revived:      # 已到期作廢的堂數恢復：之後再到期會重新寫入作廢摘要
+            conn.execute("UPDATE payments SET expired_logged = 0 WHERE id = ?", (x["payment_id"],))
         summary = (f"核准延長 {x['student']} 到期日 {x['days']} 天：{old.isoformat()} → {new.isoformat()}"
-                   f"（原因：{x['reason']}）" if approve else
+                   f"（原因：{x['reason']}）" + ("，原本已到期作廢的堂數恢復可用" if revived else "") if approve else
                    f"駁回 {x['student']} 的到期日延長申請（{x['days']} 天，原因：{x['reason']}）")
         audit.log(conn, session.user_id, f"extension.{status}", "payment", x["payment_id"],
                   before={"valid_until": old.isoformat()}, after={"valid_until": new.isoformat(), "note": note},

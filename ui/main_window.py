@@ -110,9 +110,6 @@ class MainWindow(QMainWindow):
         if not changed:
             return
         self.switch(self.stack.currentIndex())
-        if "已自動取得" in msg:
-            from ui import alerts
-            alerts.notice(self, "授權已啟用", "已自動取得開發者發布的授權，所有功能都可以使用了。")
 
     def security_check(self):
         """開程式時：稽核紀錄是否被截尾或刪改、程式碼是否被換回舊版（審查 S5、S6）。回傳警示文字。"""

@@ -132,7 +132,7 @@ class Dashboard(QWidget):
         g.addWidget(c, row0 + 1, 1)
 
         # 延長申請
-        c, v = card("到期日延長申請（老師因素）")
+        c, v = card("延長時間申請（每次 7 天）")
         pe = leave.pending_extensions(self.conn)
         if not pe:
             v.addWidget(QLabel("沒有待核准的申請"))
@@ -162,7 +162,7 @@ class Dashboard(QWidget):
         from scs import license as lic
         if st.license.state in (lic.MISSING, lic.INVALID, lic.WRONG_MACHINE):
             from ui.machine_code import MachineCodeRow
-            v.addWidget(QLabel("本機機器碼（傳給開發者即可，不必傳檔案）："))
+            v.addWidget(QLabel("本機機器碼（傳給開發者取得授權金鑰，再到「系統管理 → 授權」貼上）："))
             v.addWidget(MachineCodeRow(self))
         if st.license.state == lic.CLOCK_ROLLBACK and s.can("unlock"):
             b = QPushButton("電腦時間已校正，解除鎖定")

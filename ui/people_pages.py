@@ -168,7 +168,7 @@ class StudentsPage(QWidget):
 
         self.dl.addWidget(QLabel("<b>報名課程與繳費</b>"))
         ens = people.list_enrollments(self.conn, student_id=s["id"])
-        et = table(["課程", "老師", "繳費日", "期數", "金額", "剩餘", "到期日"])
+        et = table(["課程", "老師", "繳費日", "期數／種類", "金額", "剩餘", "到期日"])
         rows = []
         self.pay_ids = []
         for e in ens:
@@ -177,7 +177,7 @@ class StudentsPage(QWidget):
                 b = payments.balance(self.conn, pid, today)
                 state = ("已沖銷" if p["voided_at"] else "已到期" if b.expired else b.remaining)
                 rows.append([f"{e['instrument']}{'一二三'[e['level'] - 1]}級", e["teacher"], p["paid_on"],
-                             p["periods"], f"{p['amount']:,}", state, b.valid_until.isoformat()])
+                             payments.describe(p), f"{p['amount']:,}", state, b.valid_until.isoformat()])
                 self.pay_ids.append(pid)
             if not payments.enrollment_payments(self.conn, e["id"]):
                 rows.append([f"{e['instrument']}{'一二三'[e['level'] - 1]}級", e["teacher"], "尚未繳費", "", "", "", ""])
@@ -188,11 +188,24 @@ class StudentsPage(QWidget):
 
         btns = QHBoxLayout()
         leave_btn = ("復課（取消休）", self.resume, None) if s["on_leave_at"] else ("設為「休」", self.set_on_leave, None)
+        pay_row = QHBoxLayout()
+        xb = QPushButton("申請延長時間（選取的繳費）")
+        xb.setToolTip("學生因特殊原因無法在期限內上完：每次延長 7 天，需管理員以上核准，可重複申請")
+        xb.clicked.connect(self.request_extension)
+        pay_row.addWidget(xb)
         if self.get_session().can("payment_void"):
             vb = QPushButton("沖銷選取的繳費")
             vb.setToolTip("繳費輸入錯誤時使用（管理員以上，需重新輸入密碼），紀錄保留並列入月報")
             vb.clicked.connect(self.void_payment)
-            self.dl.addWidget(vb)
+            pay_row.addWidget(vb)
+        if self.get_session().can("data_migration"):
+            mb = QPushButton("資料移植（手動輸入剩餘堂數）…")
+            mb.setToolTip("只在導入系統、從舊系統搬資料時使用（最高管理員）")
+            mb.setStyleSheet("color:#c0392b;")
+            mb.clicked.connect(self.migrate)
+            pay_row.addWidget(mb)
+        pay_row.addStretch()
+        self.dl.addLayout(pay_row)
         for text, fn, kind in (("編輯資料", self.edit, None), ("報名課程", self.enroll, None),
                                ("繳費", self.pay, "primary"), leave_btn, ("刪除學生", self.archive, "danger")):
             b = QPushButton(text)
@@ -253,6 +266,21 @@ class StudentsPage(QWidget):
             if alerts.run(self, people.update_student, self.conn, self.get_session(), s["id"], success="已更新", **v)[0]:
                 self.refresh()
 
+    def selected_payment(self, what):
+        r = self.pay_table.currentRow()
+        if not 0 <= r < len(self.pay_ids) or self.pay_ids[r] is None:
+            alerts.error(self, f"請先在「報名課程與繳費」表格中選取要{what}的那一筆繳費")
+            return None
+        return self.pay_ids[r]
+
+    def request_extension(self):
+        pid = self.selected_payment("申請延長")
+        if pid is not None:
+            from ui.extension_dialog import ask_extension
+            if ask_extension(self, self.conn, self.get_session(), pid):
+                self.refresh()
+                self.changed.emit()
+
     def void_payment(self):
         r = self.pay_table.currentRow()
         if not 0 <= r < len(self.pay_ids) or self.pay_ids[r] is None:
@@ -266,7 +294,7 @@ class StudentsPage(QWidget):
         reason, ok = QInputDialog.getText(self, "沖銷繳費", "沖銷原因（例如：期數輸入錯誤，已重新登記）：")
         if not ok:
             return
-        pw = alerts.confirm_critical(self, "沖銷繳費", f"沖銷 {p['paid_on']} 這筆 {p['periods']} 期、NT${p['amount']:,} 的繳費？",
+        pw = alerts.confirm_critical(self, "沖銷繳費", f"沖銷 {p['paid_on']} 這筆 {payments.describe(p)}、NT${p['amount']:,} 的繳費？",
                                      "沖銷後這筆繳費不再計入堂數，紀錄會保留並列入月報摘要。")
         if pw is not None and alerts.run(self, payments.void_payment, self.conn, self.get_session(), pid, reason, pw,
                                          success="已沖銷")[0]:
@@ -320,6 +348,8 @@ class StudentsPage(QWidget):
                     self.refresh()
 
     def pay(self):
+        from datetime import timedelta
+        from scs.config import TRIAL_DAYS
         s = self.current()
         ens = people.list_enrollments(self.conn, student_id=s["id"])
         if not ens:
@@ -328,15 +358,28 @@ class StudentsPage(QWidget):
         en = QComboBox()
         for e in ens:
             en.addItem(people.enrollment_label(e), e["id"])
+        kind = QComboBox()
+        kind.addItem("以期繳費（1 期 4 堂、30 天）", "periods")
+        kind.addItem(f"體驗課（1 堂、{TRIAL_DAYS} 天內有效，每個課程一次）", "trial")
         periods = QSpinBox()
         periods.setRange(1, 6)
         periods.setSuffix(" 期")
+        kind.currentIndexChanged.connect(lambda: periods.setEnabled(kind.currentData() == "periods"))
         amount = QSpinBox()
         amount.setRange(0, 1_000_000)
         amount.setSingleStep(100)
         amount.setPrefix("NT$ ")
-        d = FormDialog("繳費", [("e", "課程", en), ("p", "期數（1 期 4 堂，最多 6 期）", periods), ("a", "金額", amount)], self)
+        d = FormDialog("繳費", [("e", "課程", en), ("k", "種類", kind), ("p", "期數（最多 6 期）", periods),
+                               ("a", "金額", amount)], self)
         if d.exec() != QDialog.Accepted:
+            return
+        if kind.currentData() == "trial":
+            until = clock.now().date() + timedelta(days=TRIAL_DAYS)
+            if alerts.confirm_important(self, "確認體驗課", f"{s['name']} 登記體驗課 1 堂",
+                                        f"金額 NT$ {amount.value():,}\n到期日 {until.isoformat()}（今天起 {TRIAL_DAYS} 天）"):
+                if alerts.run(self, payments.create_trial, self.conn, self.get_session(), en.currentData(),
+                              amount.value(), success="已登記體驗課")[0]:
+                    self.refresh()
             return
         n = periods.value()
         until = payments.base_valid_until(clock.now().date(), n)
@@ -345,6 +388,58 @@ class StudentsPage(QWidget):
             if alerts.run(self, payments.create_payment, self.conn, self.get_session(), en.currentData(), n,
                           amount.value(), success="已登記繳費")[0]:
                 self.refresh()
+
+    def migrate(self):
+        """資料移植：最高管理員手動輸入舊系統的剩餘堂數與到期日（保護：警告＋輸入文字＋密碼，列入月報）。"""
+        from PySide6.QtCore import QDate
+        from scs.config import MIGRATION_MAX_LESSONS
+        s = self.current()
+        ens = people.list_enrollments(self.conn, student_id=s["id"])
+        if not ens:
+            alerts.error(self, "請先為學生報名課程")
+            return
+        if not alerts.confirm_important(
+                self, "資料移植", "這個功能只在「導入系統、從舊系統搬資料」時使用",
+                "它會跳過「一期 4 堂、30 天」的規則，直接輸入剩餘堂數與到期日。\n"
+                "・平常的繳費請用「繳費」，不要用這裡\n"
+                "・每一筆移植都會列入月報摘要與月報的「資料移植」表，老闆都看得到\n"
+                "・輸入錯誤只能由管理員以上「沖銷」後重新輸入"):
+            return
+        en = QComboBox()
+        for e in ens:
+            en.addItem(people.enrollment_label(e), e["id"])
+        lessons_n = QSpinBox()
+        lessons_n.setRange(1, MIGRATION_MAX_LESSONS)
+        lessons_n.setSuffix(" 堂")
+        today = clock.now().date()
+        until = QDateEdit(calendarPopup=True)
+        until.setDisplayFormat("yyyy-MM-dd")
+        until.setDate(QDate(today.year, today.month, today.day).addDays(30))
+        paid = QDateEdit(calendarPopup=True)
+        paid.setDisplayFormat("yyyy-MM-dd")
+        paid.setDate(QDate(today.year, today.month, today.day))
+        amount = QSpinBox()
+        amount.setRange(0, 1_000_000)
+        amount.setSingleStep(100)
+        amount.setPrefix("NT$ ")
+        note = line()
+        note.setPlaceholderText("例如：舊系統 2026/12 剩餘堂數，紙本卡號 A-123")
+        d = FormDialog("資料移植（手動輸入剩餘堂數）",
+                       [("e", "課程", en), ("n", "剩餘堂數", lessons_n), ("u", "到期日", until),
+                        ("p", "原繳費日", paid), ("a", "剩餘堂數對應金額（不算本月收入）", amount),
+                        ("note", "說明 *", note)], self)
+        if d.exec() != QDialog.Accepted:
+            return
+        u = until.date().toPython()
+        pw = alerts.confirm_critical(
+            self, "確認資料移植", f"{s['name']}：{en.currentText()} 剩餘 {lessons_n.value()} 堂，到期日 {u.isoformat()}",
+            f"金額 NT$ {amount.value():,}　原繳費日 {paid.date().toPython().isoformat()}\n說明：{d.text('note')}\n"
+            "這筆移植會列入月報。", type_text="資料移植")
+        if pw is not None and alerts.run(self, payments.create_migration, self.conn, self.get_session(),
+                                         en.currentData(), lessons_n.value(), u.isoformat(), pw, d.text("note"),
+                                         amount.value(), paid.date().toPython().isoformat(), success="已移植")[0]:
+            self.refresh()
+            self.changed.emit()
 
     def archive(self):
         s = self.current()

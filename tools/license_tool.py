@@ -2,37 +2,40 @@
 """開發端專用授權工具 —— 不可交付給門市。
 
 私鑰與「已簽發授權登記簿」都放在開發端電腦的 ~/.scs/（可用 --home 指定）：
-  ~/.scs/developer_private.key   簽章私鑰（遺失就無法再簽發或撤銷，請備份）
-  ~/.scs/registry.json           簽發過的授權與撤銷狀態
+  ~/.scs/developer_private.key   簽章私鑰（遺失就無法再產生金鑰或發布維護狀態，請備份）
+  ~/.scs/registry.json           產生過的授權與停止維護狀態
 
+v1.1.0 起改為「授權金鑰」：門市把機器碼傳給你，你產生一串金鑰傳回去，門市貼上即可，永久有效。
 常用流程：
-  1. 第一次：產生金鑰、設定撤銷清單網址（之後打包的程式會內建這兩個值）
+  1. 第一次：產生金鑰、設定維護狀態清單網址（之後打包的程式會內建這兩個值）
        python tools/license_tool.py genkey
-       python tools/license_tool.py set-url https://<你的帳號>.github.io/scs/revocation.txt
-  2. 簽發授權（門市在「系統管理 → 授權」可看到本機機器碼）。預設不限期，只有你撤銷才會失效
+       python tools/license_tool.py set-url https://<你的帳號>.github.io/dreamon-license/revocation.txt
+  2. 產生授權金鑰（門市在「系統管理 → 授權」可看到本機機器碼）
        python tools/license_tool.py issue --customer 某某音樂教室 --machine <機器碼>
-     （需要試用期等有期限的授權時，加上 --months 3 或 --expires 2027-06-30）
-  3. 查看已簽發的授權
+  3. 查看產生過的授權
        python tools/license_tool.py list
-  4. 停止某門市的授權（撤銷）→ 產生新的撤銷清單 → 上傳到上面的網址
-       python tools/license_tool.py revoke <授權編號> --reason 合約終止
-       python tools/license_tool.py publish-crl --out revocation.txt
-     門市程式每天下載一次，下載到新清單後開啟時會顯示「開發者已經停止更新維護該系統，本軟體仍可正常使用」，
-     按確定後仍可使用全部功能，但不能再更新程式（v0.8 起；之前的版本會變唯讀）。
-  5. 恢復授權：unrevoke <授權編號>，再 publish-crl 上傳一次。
+  4. 停止更新維護 → 發布維護狀態清單（門市每天下載一次，設定頁的程式更新會顯示「已經停止更新」）
+       某一家：python tools/license_tool.py revoke <授權編號> --reason 合約終止
+       全部：  python tools/license_tool.py end-all
+       發布：  python tools/license_tool.py publish-crl --push
+     恢復：unrevoke <授權編號> 或 resume-all，再 publish-crl --push。
+  5. 門市忘記帳號密碼：產生開發者備援金鑰（綁機器碼、預設 24 小時內有效、只能用一次）
+       python tools/license_tool.py support --machine <機器碼>
+     門市在登入畫面帳號輸入 dreamon，按登入後貼上金鑰，就能修改任何帳號的登入帳號與密碼。
 """
 import argparse
 import base64
 import json
-import secrets
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+
+from scs import keycode  # noqa: E402
 
 KEY_MODULE = Path(__file__).resolve().parent.parent / "scs" / "license_key.py"
 DEFAULT_HOME = Path.home() / ".scs"
@@ -97,28 +100,41 @@ class Registry:
         raise SystemExit(f"找不到授權編號 {license_id}（用 list 查看）")
 
 
-def issue_license(key, registry, customer, expires_on=None, machine="*", now=None):
-    """expires_on=None 表示不限期，直到開發端撤銷。"""
+MACHINE_CHARS = set("0123456789abcdef")
+
+
+def check_machine(machine):
+    machine = (machine or "").strip().lower()
+    if len(machine) != 16 or set(machine) - MACHINE_CHARS:
+        raise SystemExit("機器碼應為 16 碼（0-9、a-f），請從門市「系統管理 → 授權」或登入畫面複製")
+    return machine
+
+
+def issue_key(key, registry, customer, machine, now=None):
+    """產生授權金鑰（永久授權、綁機器碼）。回傳 (金鑰文字, 登記簿紀錄)。"""
+    machine = check_machine(machine)
     now = now or datetime.now()
-    if expires_on is not None:
-        date.fromisoformat(expires_on)
-    payload = {"type": "license", "license_id": "L-" + secrets.token_hex(6), "customer": customer,
-               "machine": machine, "issued_at": now.date().isoformat(), "expires_on": expires_on,
-               "features": ["all"]}
-    registry.licenses.append({**payload, "revoked": False, "revoked_at": None, "reason": None})
+    serial = 1 + max((l.get("serial", 0) for l in registry.licenses), default=0)
+    data = keycode.license_data(serial)
+    text = keycode.make(key, keycode.LICENSE, machine, data)
+    entry = {"license_id": keycode.license_id(data), "serial": serial, "kind": "key", "customer": customer,
+             "machine": machine, "issued_at": now.date().isoformat(), "expires_on": None, "key": text,
+             "revoked": False, "revoked_at": None, "reason": None}
+    registry.licenses.append(entry)
     registry.save()
-    return sign(key, payload), payload
+    return text, entry
 
 
-def issue_root_reset(key, machine, hours=72, now=None):
-    """最高管理員密碼重設檔：綁定機器碼、hours 小時內有效、只能用一次。"""
-    if not machine or machine == "*":
-        raise SystemExit("重設檔一定要指定門市的機器碼")
-    now = now or datetime.now()
-    payload = {"type": "root_reset", "machine": machine, "nonce": secrets.token_hex(8),
-               "issued_at": now.strftime("%Y-%m-%d %H:%M:%S"),
-               "expires_at": (now + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")}
-    return sign(key, payload), payload
+def issue_support(key, machine, hours=24, now=None):
+    """開發者備援金鑰：綁機器碼、hours 小時內有效、只能用一次。回傳 (金鑰文字, 到期時間)。"""
+    from scs.support import new_key
+    return new_key(key, check_machine(machine), hours, now)
+
+
+def set_all_ended(registry, ended, now=None):
+    registry.data["all_ended"] = bool(ended)
+    registry.data["all_ended_at"] = (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S") if ended else None
+    registry.save()
 
 
 def set_revoked(registry, license_id, revoked, reason=None, now=None):
@@ -162,45 +178,11 @@ def push_crl_to_pages(blob, pages_dir=PAGES_DIR):
     return push_to_pages({"revocation.txt": blob}, "更新維護狀態清單", pages_dir)
 
 
-# ---------- 雲端授權（v1.0.1）：發布到 GitHub Pages，門市自動取得，不必傳授權檔 ----------
-
-def cloud_payload(entry):
-    """公開清單用的授權：不含門市名稱、機器碼只放雜湊（scs.license.machine_hash）。"""
-    from scs.license import machine_hash
-    if entry.get("machine", "*") == "*":
-        raise SystemExit("不綁機器碼的授權不能發布到 GitHub（公開清單裡任何人都拿得到）")
-    return {"type": "license", "license_id": entry["license_id"], "customer": "",
-            "machine": machine_hash(entry["machine"]), "issued_at": entry["issued_at"],
-            "expires_on": entry["expires_on"], "features": entry.get("features", ["all"])}
-
-
-def mark_cloud(key, registry, license_id):
-    """把這份授權加進雲端清單（簽一份公開用的授權存進登記簿）。"""
-    entry = registry.find(license_id)
-    entry["cloud_blob"] = sign(key, cloud_payload(entry))
-    registry.save()
-    return entry
-
-
-def build_bundle(key, registry, now=None):
-    blobs = [l["cloud_blob"] for l in registry.licenses if l.get("cloud_blob")]
-    payload = {"type": "license_bundle", "issued_at": (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S"),
-               "licenses": blobs}
-    return sign(key, payload), payload
-
-
-def publish_cloud(key, registry, pages_dir=PAGES_DIR):
-    """把雲端授權清單與維護狀態清單一起推送到 GitHub Pages。回傳 (成功與否, 訊息)。"""
-    bundle, payload = build_bundle(key, registry)
-    crl, _ = build_crl(key, registry)
-    ok, msg = push_to_pages({"licenses.txt": bundle, "revocation.txt": crl}, "更新授權清單與維護狀態清單", pages_dir)
-    return ok, f"{msg}（雲端授權 {len(payload['licenses'])} 份）"
-
-
 def build_crl(key, registry, now=None):
     payload = {"type": "revocation_list",
                "issued_at": (now or datetime.now()).strftime("%Y-%m-%d %H:%M:%S"),
-               "revoked": sorted(l["license_id"] for l in registry.licenses if l["revoked"])}
+               "revoked": sorted(l["license_id"] for l in registry.licenses if l["revoked"]),
+               "all_ended": bool(registry.data.get("all_ended"))}
     return sign(key, payload), payload
 
 
@@ -234,17 +216,9 @@ def cmd_set_url(a):
 
 def cmd_issue(a):
     key_path, reg_path = paths(a)
-    expires = a.expires or ((date.today() + timedelta(days=round(a.months * 30.4))).isoformat() if a.months
-                            else None)
-    key, reg = load_key(key_path), Registry(reg_path)
-    blob, payload = issue_license(key, reg, a.customer, expires, a.machine)
-    Path(a.out).write_text(blob + "\n", encoding="utf-8")
-    if getattr(a, "publish", False):
-        mark_cloud(key, reg, payload["license_id"])
-        ok, msg = publish_cloud(key, reg)
-        print(("✔ 已發布到 GitHub，門市連網後幾分鐘內自動啟用：" if ok else "✘ 發布失敗：") + msg)
-    print(f"已簽發 {payload['license_id']}：{payload['customer']}，到期日 {expires or '不限期（直到撤銷）'}，"
-          f"機器 {payload['machine']}\n授權檔：{a.out}（交給門市，在「系統管理 → 授權」匯入）")
+    text, entry = issue_key(load_key(key_path), Registry(reg_path), a.customer, a.machine)
+    print(f"已產生 {entry['license_id']}：{entry['customer']}（機器 {entry['machine']}，永久授權）\n\n授權金鑰：\n{text}\n\n"
+          "把整串金鑰傳給門市，由最高管理員在「系統管理 → 授權」貼上，按「啟用授權」。")
 
 
 def cmd_list(a):
@@ -253,10 +227,13 @@ def cmd_list(a):
     if not reg.licenses:
         print("尚未簽發任何授權")
     today = date.today().isoformat()
+    if reg.data.get("all_ended"):
+        print(f"★ 已發布「全部停止更新維護」（{reg.data.get('all_ended_at')}）")
     for l in reg.licenses:
-        state = ("已撤銷" if l["revoked"] else "已過期" if l["expires_on"] and l["expires_on"] < today else "有效")
-        print(f"{l['license_id']}  {state:<4}  {l['customer']}  到期 {l['expires_on'] or '不限期'}  機器 {l['machine']}"
-              + (f"  撤銷原因：{l['reason']}" if l["revoked"] else ""))
+        state = ("停止維護" if l["revoked"] or reg.data.get("all_ended") else
+                 "維護到期" if l.get("expires_on") and l["expires_on"] < today else "有效")
+        print(f"{l['license_id']}  {state:<4}  {l['customer']}  {'金鑰' if l.get('kind') == 'key' else '舊版授權檔'}"
+              f"  機器 {l['machine']}" + (f"  停止原因：{l['reason']}" if l["revoked"] else ""))
 
 
 def cmd_revoke(a, revoked=True):
@@ -279,21 +256,18 @@ def cmd_publish_crl(a):
         print(f"請上傳到：{url or '（尚未設定網址，請先執行 set-url）'}（或加上 --push 直接發布）")
 
 
-def cmd_publish_license(a):
-    key_path, reg_path = paths(a)
-    key, reg = load_key(key_path), Registry(reg_path)
-    if a.license_id:
-        mark_cloud(key, reg, a.license_id)
-    ok, msg = publish_cloud(key, reg)
-    print(("✔ " if ok else "✘ ") + msg)
+def cmd_all(a, ended=True):
+    _, reg_path = paths(a)
+    set_all_ended(Registry(reg_path), ended)
+    print(("已標示「全部停止更新維護」" if ended else "已取消「全部停止更新維護」")
+          + "。請執行 publish-crl --push 發布，門市下次下載（約一天內）後生效。")
 
 
-def cmd_reset_root(a):
+def cmd_support(a):
     key_path, _ = paths(a)
-    blob, p = issue_root_reset(load_key(key_path), a.machine, a.hours)
-    Path(a.out).write_text(blob + "\n", encoding="utf-8")
-    print(f"重設檔：{a.out}（機器 {p['machine']}，有效到 {p['expires_at']}，只能用一次）\n"
-          "門市在登入畫面按「忘記最高管理員密碼？」匯入。")
+    text, expires = issue_support(load_key(key_path), a.machine, a.hours)
+    print(f"開發者備援金鑰（機器 {a.machine.strip().lower()}，{expires:%Y-%m-%d %H:%M} 前有效，只能用一次）：\n{text}\n\n"
+          "門市在登入畫面的帳號輸入 dreamon、按登入，再貼上這串金鑰。")
 
 
 def cmd_machine(_):
@@ -309,16 +283,14 @@ def main():
     u = sub.add_parser("set-url", help="設定撤銷清單網址（https）")
     u.add_argument("url")
     u.set_defaults(f=cmd_set_url)
-    i = sub.add_parser("issue", help="簽發授權")
+    i = sub.add_parser("issue", help="產生授權金鑰（永久授權）")
     i.add_argument("--customer", required=True)
-    g = i.add_mutually_exclusive_group()
-    g.add_argument("--expires", help="到期日 YYYY-MM-DD")
-    g.add_argument("--months", type=int, help="有效月數（不填 = 不限期，直到撤銷）")
-    i.add_argument("--machine", default="*", help="門市機器碼；* 表示不綁定")
-    i.add_argument("--out", default="license.txt")
+    i.add_argument("--machine", required=True, help="門市機器碼（16 碼）")
     i.set_defaults(f=cmd_issue)
-    sub.add_parser("list", help="列出已簽發授權").set_defaults(f=cmd_list)
-    r = sub.add_parser("revoke", help="撤銷授權")
+    sub.add_parser("list", help="列出產生過的授權").set_defaults(f=cmd_list)
+    sub.add_parser("end-all", help="全部停止更新維護").set_defaults(f=cmd_all)
+    sub.add_parser("resume-all", help="取消全部停止更新維護").set_defaults(f=lambda a: cmd_all(a, False))
+    r = sub.add_parser("revoke", help="停止某一家的更新維護")
     r.add_argument("license_id")
     r.add_argument("--reason", default="")
     r.set_defaults(f=cmd_revoke)
@@ -329,15 +301,10 @@ def main():
     c.add_argument("--out", default="revocation.txt")
     c.add_argument("--push", action="store_true", help="同時寫入 ~/.scs/pages 並推送到 GitHub Pages")
     c.set_defaults(f=cmd_publish_crl)
-    i.add_argument("--publish", action="store_true", help="同時發布到 GitHub（門市自動取得，不必傳檔案）")
-    pl = sub.add_parser("publish-license", help="把已簽發的授權發布到 GitHub（門市自動取得）")
-    pl.add_argument("license_id", nargs="?", help="不填 = 只重新推送目前的清單")
-    pl.set_defaults(f=cmd_publish_license)
-    rr = sub.add_parser("reset-root", help="產生最高管理員密碼重設檔")
-    rr.add_argument("--machine", required=True, help="門市機器碼")
-    rr.add_argument("--hours", type=int, default=72, help="有效時數（預設 72）")
-    rr.add_argument("--out", default="root_reset.txt")
-    rr.set_defaults(f=cmd_reset_root)
+    sp = sub.add_parser("support", help="產生開發者備援金鑰（門市忘記帳號密碼時用）")
+    sp.add_argument("--machine", required=True, help="門市機器碼（登入畫面輸入 dreamon 後會顯示）")
+    sp.add_argument("--hours", type=int, default=24, help="有效時數（預設 24）")
+    sp.set_defaults(f=cmd_support)
     sub.add_parser("machine", help="顯示本機機器碼").set_defaults(f=cmd_machine)
     a = p.parse_args()
     a.f(a)

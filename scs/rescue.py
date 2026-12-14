@@ -3,7 +3,7 @@
 ・建立最高管理員時產生一組救援碼，只顯示一次，請使用者抄下保管；資料庫只存雜湊（scrypt），不存救援碼本身
 ・從舊版升級（沒有救援碼）：最高管理員下次登入時產生並顯示
 ・忘記密碼：登入畫面「忘記最高管理員密碼？」→ 輸入救援碼＋新密碼即可自行重設；用過的救援碼作廢，馬上換一組新的
-・救援碼也遺失：仍可向開發者申請綁定本機的重設檔（scs.license.reset_root_password）
+・救援碼也遺失：請開發者協助，用開發者備援帳號（scs/support.py）修改帳號密碼
 ・最高管理員可隨時重新產生（要輸入登入密碼）；連續輸錯會逐次加長等待時間
 ・重設後，以前加密的報表仍要用當時的密碼開啟（契約第六條第四項）
 """
@@ -90,7 +90,7 @@ def reset_with_code(conn, code, new_password, now=None):
     root = _root(conn)
     d = _stored(conn)
     if d is None:
-        raise ValidationError("這台電腦還沒有救援碼，請向開發者申請重設檔")
+        raise ValidationError("這台電腦還沒有救援碼，請聯絡開發者用開發者備援帳號協助重設")
     f = _failures(conn)
     if f.get("until") and clock.parse_ts(f["until"]) > now:
         raise AuthError(f"救援碼輸錯太多次，請在 {f['until'][11:19]} 之後再試")

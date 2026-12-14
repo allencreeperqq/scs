@@ -34,6 +34,12 @@ def make_license(key, expires_on="2027-12-31", machine="*"):
     return body + "." + b64u(key.sign(body.encode()))
 
 
+def make_key(key, serial=1, machine=None):
+    """授權金鑰（v1.1.0）：預設發給本機。"""
+    from scs import keycode
+    return keycode.make(key, keycode.LICENSE, machine or lic.machine_id(), keycode.license_data(serial))
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.key = Ed25519PrivateKey.generate()
@@ -47,7 +53,7 @@ class Base(unittest.TestCase):
         db.set_setting(self.conn, "review_required_from", "2026-11-01")
         auth.create_admin(self.conn, "boss", "老闆", ADMIN_PW, now=T0)
         self.admin = auth.login(self.conn, "boss", ADMIN_PW, now=T0)
-        lic.import_license(self.conn, self.admin, make_license(self.key), now=T0)
+        lic.import_license_key(self.conn, self.admin, make_key(self.key), now=T0)
         auth.create_staff(self.conn, self.admin, "amy", "Amy", STAFF_PW, now=T0)
         self.staff = auth.login(self.conn, "amy", STAFF_PW, now=T0)
 

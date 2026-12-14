@@ -83,17 +83,22 @@ def verify_chain(conn, last=None):
     return None
 
 
+ALWAYS_IN_REPORT = ("payment.migrate",)     # 最高管理員的操作中，一定要列入月報的（資料移植）
+
+
 def monthly_summary(conn, year, month, include_root=False):
     """月度摘要頁的事件（白話描述），依時間排序。
 
-    最高管理員自己的操作不列入月報（只有最高管理員能在「稽核紀錄」看到），include_root=True 才包含。
+    最高管理員自己的操作不列入月報（只有最高管理員能在「稽核紀錄」看到），include_root=True 才包含；
+    但資料移植（ALWAYS_IN_REPORT）一定列入。
     """
     prefix = f"{year:04d}-{month:02d}-"
+    always = ",".join("?" * len(ALWAYS_IN_REPORT))
     return conn.execute(
         "SELECT a.ts, a.summary, u.display_name AS by_name FROM audit_logs a "
         "LEFT JOIN users u ON u.id = a.user_id "
         "WHERE a.summary IS NOT NULL AND a.ts LIKE ? "
-        + ("" if include_root else "AND (u.role IS NULL OR u.role != 'admin') ")
+        + ("" if include_root else f"AND (u.role IS NULL OR u.role != 'admin' OR a.action IN ({always})) ")
         + "ORDER BY a.id",
-        (prefix + "%",),
+        (prefix + "%",) + (() if include_root else ALWAYS_IN_REPORT),
     ).fetchall()

@@ -1,4 +1,4 @@
--- DreamON Class system 資料庫結構 v5（v2：管理員角色；v3：練團室租借、交接事項；v4：老師顏色、學生「休」；v5：繳費沖銷、公休豁免）
+-- DreamON Class system 資料庫結構 v6（v2：管理員角色；v3：練團室租借、交接事項；v4：老師顏色、學生「休」；v5：繳費沖銷、公休豁免；v6：體驗課、資料移植）
 -- 時間一律存本地時間字串：日期 'YYYY-MM-DD'，時間戳 'YYYY-MM-DD HH:MM:SS'
 
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -94,7 +94,8 @@ CREATE TABLE IF NOT EXISTS enrollments (
     created_at     TEXT NOT NULL
 );
 
--- 每一筆繳費：N 期 = 4N 堂，到期日 = 繳費日 + 30N 天（含當日）
+-- 每一筆繳費：N 期 = 4N 堂，到期日 = 繳費日 + 30N 天（含當日）。
+-- 體驗課與資料移植的 periods 固定填 1（舊版 CHECK 限制），以 kind 區分；資料移植的堂數與到期日由最高管理員輸入
 CREATE TABLE IF NOT EXISTS payments (
     id               INTEGER PRIMARY KEY,
     enrollment_id    INTEGER NOT NULL REFERENCES enrollments(id),
@@ -108,10 +109,12 @@ CREATE TABLE IF NOT EXISTS payments (
     expired_logged   INTEGER NOT NULL DEFAULT 0,  -- 已寫入「到期作廢」摘要
     voided_at        TEXT,                        -- 沖銷（輸入錯誤）：不再計入堂數，紀錄保留
     voided_by        INTEGER REFERENCES users(id),
-    void_reason      TEXT
+    void_reason      TEXT,
+    kind             TEXT NOT NULL DEFAULT 'periods',  -- periods 一般（以期計）／trial 體驗課 1 堂／migration 資料移植
+    note             TEXT                              -- 資料移植的說明
 );
 
--- 到期日延長（僅老師因素，需最高管理員核准）
+-- 到期日延長（v1.1.0 起任何原因皆可申請，每次 7 天，需管理員以上核准；leave_request_id 為舊資料）
 CREATE TABLE IF NOT EXISTS payment_extensions (
     id               INTEGER PRIMARY KEY,
     payment_id       INTEGER NOT NULL REFERENCES payments(id),

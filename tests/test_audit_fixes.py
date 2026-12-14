@@ -14,7 +14,7 @@ from scs.errors import AuthError, ConflictError, PermissionDenied, ValidationErr
 from scs.reports import data, render
 from scs.services import admin, attendance, lessons, payments, rentals, review, people
 from tests.helpers import ADMIN_PW, STAFF_PW, T0, Base, make_license
-from tools.license_tool import Registry, build_crl, issue_root_reset, sign
+from tools.license_tool import Registry, build_crl, sign
 
 
 class TestClockAndOffline(Base):
@@ -164,31 +164,6 @@ class TestExemptDay(Base):
         self.assertEqual(payments.student_summary(self.conn, self.student, later.date())["remaining"], 4)
         rep = data.monthly_report(self.conn, 2026, 12, now=later)
         self.assertEqual(rep["review_issues"][0]["state"], "豁免（公休／停電）")
-
-
-class TestRootReset(Base):
-    def blob(self, **kw):
-        p = {"type": "root_reset", "machine": "abcd1234abcd1234", "nonce": "n1-0123456789abcd",
-             "issued_at": "2026-12-01 09:00:00", "expires_at": "2026-12-04 09:00:00", **kw}
-        return sign(self.key, p)
-
-    def test_reset_file(self):                                                # 審查 #6
-        lic.reset_root_password(self.conn, self.blob(), "new-root-pass", now=T0, this_machine="abcd1234abcd1234")
-        auth.login(self.conn, "boss", "new-root-pass", now=T0)
-        with self.assertRaisesRegex(ValidationError, "用過"):
-            lic.reset_root_password(self.conn, self.blob(), "again-pass-1", now=T0, this_machine="abcd1234abcd1234")
-        with self.assertRaisesRegex(ValidationError, "這台電腦"):
-            lic.reset_root_password(self.conn, self.blob(nonce="n2"), "x" * 8, now=T0, this_machine="ffff0000ffff0000")
-        with self.assertRaisesRegex(ValidationError, "過期"):
-            lic.reset_root_password(self.conn, self.blob(nonce="n3"), "x" * 8, now=datetime(2026, 12, 5),
-                                    this_machine="abcd1234abcd1234")
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        forged = sign(Ed25519PrivateKey.generate(), {"type": "root_reset", "machine": "abcd1234abcd1234",
-                                                     "nonce": "n4", "expires_at": "2026-12-04 09:00:00"})
-        with self.assertRaisesRegex(ValidationError, "簽章"):
-            lic.reset_root_password(self.conn, forged, "x" * 8, now=T0, this_machine="abcd1234abcd1234")
-        b, p = issue_root_reset(self.key, "abcd1234abcd1234", now=T0)
-        self.assertEqual(p["expires_at"], "2026-12-04 10:00:00")
 
 
 class TestAuditFingerprint(Base):

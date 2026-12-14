@@ -88,9 +88,18 @@ def _sec_overview(rep):
     out.append(_table(["老師", "完成堂數", "對應課程金額"],
                       [[_e(k), v["completed"], _money(v["value"])] for k, v in o["by_teacher"].items()]))
     out.append("<h3>本月收款（依期數）</h3>")
+    trial = o.get("trials") or {"count": 0}
     out.append(_table(["期數", "筆數", "金額", "平均每期"],
                       [[f"{n} 期", v["count"], _money(v["amount"]), _money(v["amount"] / v["count"] / n)]
-                       for n, v in o["by_periods"].items()]))
+                       for n, v in o["by_periods"].items()]
+                      + ([["體驗課（1 堂）", trial["count"], _money(trial["amount"]), "—"]] if trial["count"] else [])))
+    mig = o.get("migrations") or []
+    if mig:
+        out.append(f"<h3>⚠ 資料移植：{len(mig)} 筆（最高管理員手動輸入的剩餘堂數，不算本月收入）</h3>")
+        out.append(_table(["輸入時間", "學生", "課程", "剩餘堂數", "到期日", "金額", "原繳費日", "說明", "輸入人"],
+                          [[_e(m["created_at"][5:]), _e(m["student"]), _e(m["course"]), m["lessons"],
+                            _e(m["valid_until"]), _money(m["amount"]) + ("<br/>（已沖銷）" if m["voided"] else ""),
+                            _e(m["paid_on"]), _e(m["note"]), _e(m["by"])] for m in mig]))
     def anomaly_table(rows):
         return _table(["繳費日", "登記時間", "學生", "課程", "期數", "金額", "登記人", "原因"],
                       [[_e(a["paid_on"][5:]), _e(a["created_at"][5:]), _e(a["student"]), _e(a["course"]),

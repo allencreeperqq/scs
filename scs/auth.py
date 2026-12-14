@@ -24,7 +24,7 @@ MANAGER_PERMS = frozenset({
     "report_password",
 })
 # 只有最高管理員（root）：帳號、授權、稽核紀錄
-ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore"})
+ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore", "data_migration"})
 ADMIN_ONLY_PERMS = MANAGER_PERMS | ROOT_ONLY_PERMS   # 舊名稱，保留相容
 ROLE_PERMS = {"staff": STAFF_PERMS, "manager": STAFF_PERMS | MANAGER_PERMS,
               "admin": STAFF_PERMS | MANAGER_PERMS | ROOT_ONLY_PERMS}
@@ -104,6 +104,9 @@ def _insert_user(conn, actor_id, username, display_name, password, role, now):
     username = username.strip()
     if not username:
         raise ValidationError("帳號不可空白")
+    from .support import USERNAME, is_support_username
+    if is_support_username(username):
+        raise ValidationError(f"「{USERNAME}」是保留給開發者備援的帳號名稱，請換一個")
     if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
         raise ValidationError("帳號已存在")
     pw = hash_password(password)

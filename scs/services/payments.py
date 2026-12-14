@@ -5,18 +5,32 @@
 - 到期日只能因「老師因素」經管理員以上核准而延長
 - completed（已完成）與 absent（缺席未請假）都扣堂；leave、cancelled 不扣
 - 同一學生有多筆繳費時，排課優先使用最早到期的那筆
+- 體驗課（v1.1.0）：1 堂、30 天內有效，每個報名課程只能有一次；除了體驗課，繳費都以「期」計
+- 資料移植（v1.1.0）：導入系統時把舊系統的剩餘堂數與到期日手動輸入；只有最高管理員、要重新輸入密碼，
+  一定列入月報摘要與月報的「資料移植」表，不算當月收入
 """
 from dataclasses import dataclass
 from datetime import date, timedelta
 
 from .. import audit, clock
-from ..config import DAYS_PER_PERIOD, LESSONS_PER_PERIOD, MAX_PERIODS
+from ..config import DAYS_PER_PERIOD, LESSONS_PER_PERIOD, MAX_PERIODS, MIGRATION_MAX_LESSONS, TRIAL_DAYS
 from ..db import transaction
 from ..errors import ValidationError
 from ._base import begin, need, row_or_error
 from .people import course_label
 
 CONSUMING = ("completed", "absent")
+KIND_LABELS = {"periods": "以期計", "trial": "體驗課", "migration": "資料移植"}
+
+
+def describe(p):
+    """繳費的簡短說明：「2 期」「體驗課」「資料移植 13 堂」。"""
+    kind = p["kind"] if "kind" in p.keys() else "periods"
+    if kind == "trial":
+        return "體驗課"
+    if kind == "migration":
+        return f"資料移植 {p['lessons_total']} 堂"
+    return f"{p['periods']} 期"
 
 
 def base_valid_until(paid_on, periods):
@@ -59,6 +73,75 @@ def create_payment(conn, session, enrollment_id, periods, amount=0, paid_on=None
     return cur.lastrowid
 
 
+def _enrollment(conn, enrollment_id):
+    return row_or_error(conn, "SELECT e.*, s.name AS student FROM enrollments e JOIN students s "
+                        "ON s.id = e.student_id WHERE e.id = ? AND e.is_active = 1",
+                        (enrollment_id,), "找不到有效的報名資料")
+
+
+def create_trial(conn, session, enrollment_id, amount=0, now=None):
+    """體驗課：1 堂、今天起 30 天內有效。同一個報名課程只能有一次體驗課。"""
+    now = begin(conn, session, "payment_create", now)
+    if not isinstance(amount, int) or amount < 0:
+        raise ValidationError("繳費金額不可以是負數")
+    en = _enrollment(conn, enrollment_id)
+    if conn.execute("SELECT 1 FROM payments WHERE enrollment_id = ? AND kind = 'trial' AND voided_at IS NULL",
+                    (enrollment_id,)).fetchone():
+        raise ValidationError(f"{en['student']} 這個課程已經登記過體驗課，之後請以「期」繳費")
+    paid = now.date()
+    until = paid + timedelta(days=TRIAL_DAYS)
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO payments(enrollment_id, paid_on, periods, lessons_total, base_valid_until, amount,"
+            " received_by, created_at, kind) VALUES (?,?,?,?,?,?,?,?,'trial')",
+            (enrollment_id, paid.isoformat(), 1, 1, until.isoformat(), amount, session.user_id, clock.ts(now)))
+        audit.log(conn, session.user_id, "payment.trial", "payment", cur.lastrowid,
+                  after={"lessons": 1, "amount": amount, "valid_until": until.isoformat()},
+                  summary=f"{en['student']} 登記體驗課（{course_label(conn, en['course_type_id'])}，1 堂，"
+                          f"NT${amount:,}），到期日 {until.isoformat()}", now=now)
+    return cur.lastrowid
+
+
+def create_migration(conn, session, enrollment_id, lessons, valid_until, password, note, amount=0,
+                     paid_on=None, now=None):
+    """資料移植：把舊系統的「剩餘堂數」與「到期日」直接輸入成一筆繳費（不受一期 4 堂、30 天的限制）。
+
+    只有最高管理員、要重新輸入密碼、一定要寫說明；列入月報摘要與月報的「資料移植」表。
+    amount 是這些剩餘堂數對應的金額（用來計算上課消耗的金額），不算當月收入。
+    """
+    from ..auth import reauthenticate, require
+    now = begin(conn, session, "payment_create", now)
+    require(session, "data_migration")
+    reauthenticate(conn, session, password)
+    note = need(note, "請填寫移植說明（例如：舊系統 2026/11 剩餘堂數）")
+    if not isinstance(lessons, int) or not 1 <= lessons <= MIGRATION_MAX_LESSONS:
+        raise ValidationError(f"剩餘堂數必須是 1 到 {MIGRATION_MAX_LESSONS} 堂")
+    if not isinstance(amount, int) or amount < 0:
+        raise ValidationError("金額不可以是負數")
+    until = clock.parse_date(valid_until)
+    if until < now.date():
+        raise ValidationError("到期日已經過了：已到期的堂數不需要移植")
+    if until > now.date() + timedelta(days=3 * 366):
+        raise ValidationError("到期日太遠了（最多 3 年後），請確認有沒有打錯")
+    paid = clock.parse_date(paid_on) if paid_on else now.date()
+    if paid > now.date():
+        raise ValidationError("原繳費日不可以是未來的日期")
+    en = _enrollment(conn, enrollment_id)
+    with transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO payments(enrollment_id, paid_on, periods, lessons_total, base_valid_until, amount,"
+            " received_by, created_at, kind, note) VALUES (?,?,?,?,?,?,?,?,'migration',?)",
+            (enrollment_id, paid.isoformat(), 1, lessons, until.isoformat(), amount, session.user_id,
+             clock.ts(now), note))
+        audit.log(conn, session.user_id, "payment.migrate", "payment", cur.lastrowid,
+                  after={"lessons": lessons, "valid_until": until.isoformat(), "amount": amount,
+                         "paid_on": paid.isoformat(), "note": note},
+                  summary=f"【資料移植】{en['student']}（{course_label(conn, en['course_type_id'])}）"
+                          f"手動輸入剩餘 {lessons} 堂，到期日 {until.isoformat()}，金額 NT${amount:,}（{note}）",
+                  now=now)
+    return cur.lastrowid
+
+
 def void_payment(conn, session, payment_id, reason, password, now=None):
     """沖銷輸入錯誤的繳費：管理員以上、重新輸入密碼。紀錄保留但不再計入堂數，列入月報摘要。
 
@@ -82,7 +165,7 @@ def void_payment(conn, session, payment_id, reason, password, now=None):
         audit.log(conn, session.user_id, "payment.void", "payment", payment_id,
                   before={"periods": p["periods"], "amount": p["amount"], "paid_on": p["paid_on"]},
                   after={"reason": reason},
-                  summary=f"沖銷繳費：{p['student']} {p['paid_on']} 繳 {p['periods']} 期 NT${p['amount']:,}（{reason}）",
+                  summary=f"沖銷繳費：{p['student']} {p['paid_on']} {describe(p)} NT${p['amount']:,}（{reason}）",
                   now=now)
 
 

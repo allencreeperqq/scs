@@ -399,14 +399,14 @@ class Simulator:
                                                     makeup_of=les["id"], now=when, reason="學生請假，補上這堂課")
                     done.add("main")
                 elif sc.startswith("老師請假"):
-                    lr = leave.request_leave(self.conn, staff, les["id"], "teacher", "事假", "LINE",
-                                             "老師演出", now=when)
+                    leave.request_leave(self.conn, staff, les["id"], "teacher", "事假", "LINE",
+                                        "老師演出", now=when)
                     until = payments.balance(self.conn, les["payment_id"], d).valid_until
                     found = self.free_slot_for(st, st["enr"], clock.parse_date(les["lesson_date"]), until, when)
                     if found:
                         lessons.schedule_lesson(self.conn, staff, st["enr"], found[0], found[1], found[2],
                                                 makeup_of=les["id"], now=when, reason="老師請假，補課")
-                    x = leave.request_extension(self.conn, staff, lr, "老師請假，補償學生 7 天", 7, now=when)
+                    x = leave.request_extension(self.conn, staff, les["payment_id"], "老師請假", "補償學生 7 天", now=when)
                     if sc in ("老師請假，已補課並核准延長到期日", "老師請假，延長到期日申請被駁回"):
                         st["decide"] = (x, "已補課並核准" in sc, d + timedelta(days=1))   # 待核准的就留著
                     done.add("main")
@@ -618,7 +618,7 @@ def generate(path, now=None, seed=7, progress=None, license_from=None, n_student
         if license_from and Path(license_from).exists():
             import sqlite3
             src = sqlite3.connect(f"file:{license_from}?mode=ro", uri=True)
-            for key in ("license_blob", "crl_blob", "crl_last_success"):
+            for key in ("license_key", "license_blob", "crl_blob", "crl_last_success"):
                 row = src.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
                 if row:
                     db.set_setting(conn, key, row[0])

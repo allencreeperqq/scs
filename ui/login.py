@@ -44,6 +44,12 @@ class LoginDialog(QDialog):
         self.pw.returnPressed.connect(self.try_login)
 
     def try_login(self):
+        from scs import support
+        if support.is_support_username(self.user.text()) and not self.conn.execute(
+                "SELECT 1 FROM users WHERE lower(username) = ?", (support.USERNAME,)).fetchone():
+            SupportDialog(self.conn, self.pw.text(), self).exec()
+            self.pw.clear()
+            return
         try:
             self.session = auth.login(self.conn, self.user.text().strip(), self.pw.text())
         except SCSError as e:
@@ -54,25 +60,17 @@ class LoginDialog(QDialog):
 
 
 class RootResetDialog(QDialog):
-    """最高管理員忘記密碼：
-    1. 用救援碼自己重設（建立最高管理員時抄下的那組）
-    2. 救援碼也遺失：把機器碼給開發者 → 開發者寄來重設檔 → 在這裡匯入並設定新密碼
+    """最高管理員忘記密碼：用建立最高管理員時抄下的救援碼自己重設。
+    救援碼也遺失：請開發者協助，用開發者備援帳號（帳號 dreamon＋備援金鑰）修改帳號密碼。
     """
 
     def __init__(self, conn, parent=None):
         super().__init__(parent)
-        from PySide6.QtWidgets import QTabWidget, QWidget
-        from scs import license as lic
+        from scs import support
         self.conn = conn
         self.setWindowTitle("重設最高管理員密碼")
         self.setMinimumWidth(500)
-        lay = QVBoxLayout(self)
-        tabs = QTabWidget()
-        lay.addWidget(tabs)
-
-        # ----- 救援碼 -----
-        w = QWidget()
-        v = QVBoxLayout(w)
+        v = QVBoxLayout(self)
         t = QLabel("輸入建立最高管理員時抄下的「救援碼」，再設定新密碼。\n"
                    "用過的救援碼會作廢，系統會馬上給您一組新的救援碼。")
         t.setWordWrap(True)
@@ -91,47 +89,16 @@ class RootResetDialog(QDialog):
         b.setProperty("kind", "primary")
         b.clicked.connect(self.apply_code)
         v.addWidget(b)
-        v.addStretch()
-        tabs.addTab(w, "用救援碼（自己重設）")
-
-        # ----- 開發者重設檔 -----
-        w = QWidget()
-        v = QVBoxLayout(w)
-        t = QLabel("救援碼也遺失時：\n1. 把下面的「本機機器碼」提供給開發者，開發者會寄一份「重設檔」給你（3 天內有效、只能用一次）。\n"
-                   "2. 選擇重設檔並設定新密碼。\n（開發者停止更新維護後，不一定能提供重設檔。）")
-        t.setWordWrap(True)
-        v.addWidget(t)
-        mid = QLineEdit(lic.machine_id())
-        mid.setReadOnly(True)
-        v.addWidget(mid)
-        form = QFormLayout()
-        self.file = QLineEdit()
-        self.file.setReadOnly(True)
-        pick = QPushButton("選擇重設檔…")
-        pick.setAutoDefault(False)
-        pick.clicked.connect(self.pick)
-        self.pw1, self.pw2 = QLineEdit(), QLineEdit()
-        for x in (self.pw1, self.pw2):
-            x.setEchoMode(QLineEdit.Password)
-        form.addRow(pick, self.file)
-        form.addRow("新密碼（至少 8 字）", self.pw1)
-        form.addRow("再輸入一次", self.pw2)
-        v.addLayout(form)
-        ok = QPushButton("用重設檔重設密碼")
-        ok.setProperty("kind", "primary")
-        ok.clicked.connect(self.apply)
-        v.addWidget(ok)
-        v.addStretch()
-        tabs.addTab(w, "用開發者重設檔")
-
-        n = QLabel("重設後，以前加密的報表 PDF 仍要用當時的密碼打開。")
+        n = QLabel(f"救援碼也遺失了：請聯絡開發者，開發者會給您一組「備援金鑰」。在登入畫面的帳號輸入 "
+                   f"<b>{support.USERNAME}</b>、按登入，貼上備援金鑰後就能修改帳號與密碼。<br/>"
+                   "重設後，以前加密的報表 PDF 仍要用當時的密碼打開。")
         n.setObjectName("muted")
         n.setWordWrap(True)
-        lay.addWidget(n)
+        v.addWidget(n)
         self.msg = QLabel("")
         self.msg.setStyleSheet("color:#c0392b;")
         self.msg.setWordWrap(True)
-        lay.addWidget(self.msg)
+        v.addWidget(self.msg)
 
     def apply_code(self):
         from scs import rescue
@@ -147,28 +114,136 @@ class RootResetDialog(QDialog):
         RescueCodeDialog(new_code, self, "密碼已重設。剛才的救援碼已經作廢，這是新的救援碼：").exec()
         self.accept()
 
-    def pick(self):
-        from pathlib import Path
-        from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "選擇重設檔", str(Path.home()), "重設檔 (*.txt);;所有檔案 (*)")
-        if path:
-            self.file.setText(path)
 
-    def apply(self):
-        from pathlib import Path
-        from scs import license as lic
-        if self.pw1.text() != self.pw2.text():
+class SupportDialog(QDialog):
+    """開發者備援帳號（v1.1.0）：貼上開發者給的備援金鑰 → 帳號救援選單（修改任何帳號的登入帳號與密碼）。"""
+
+    def __init__(self, conn, key="", parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QStackedWidget, QWidget
+        from ui.machine_code import MachineCodeRow
+        self.conn, self.grant = conn, None
+        self.setWindowTitle("開發者備援帳號 — 帳號救援")
+        self.setMinimumWidth(620)
+        lay = QVBoxLayout(self)
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack)
+
+        # ----- 第 1 步：輸入備援金鑰 -----
+        w = QWidget()
+        v = QVBoxLayout(w)
+        t = QLabel("這是開發者協助門市找回帳號用的登入方式。<br/>"
+                   "1. 把下面的「本機機器碼」傳給開發者。<br/>"
+                   "2. 開發者確認身分後會給您一串「備援金鑰」（有效期限內只能用一次）。<br/>"
+                   "3. 貼在下面，按「進入帳號救援」。")
+        t.setWordWrap(True)
+        v.addWidget(t)
+        v.addWidget(MachineCodeRow(self))
+        self.key = QLineEdit(key if len(key or "") > 40 else "")
+        self.key.setPlaceholderText("貼上備援金鑰（整串複製貼上即可）")
+        self.key.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace;")
+        v.addWidget(self.key)
+        b = QPushButton("進入帳號救援")
+        b.setProperty("kind", "primary")
+        b.clicked.connect(self.enter)
+        v.addWidget(b)
+        v.addStretch()
+        self.stack.addWidget(w)
+
+        # ----- 第 2 步：帳號救援 -----
+        w = QWidget()
+        v = QVBoxLayout(w)
+        warn = QLabel("您正在使用開發者備援帳號。這裡的每一個修改都會寫進稽核紀錄與月報。")
+        warn.setStyleSheet("color:#c0392b;font-weight:bold;")
+        warn.setWordWrap(True)
+        v.addWidget(warn)
+        from PySide6.QtWidgets import QComboBox
+        f = QFormLayout()
+        self.account = QComboBox()
+        self.account.currentIndexChanged.connect(self.pick)
+        self.new_user = QLineEdit()
+        self.p1, self.p2 = QLineEdit(), QLineEdit()
+        for x in (self.p1, self.p2):
+            x.setEchoMode(QLineEdit.Password)
+        self.p1.setPlaceholderText("不改密碼請留空")
+        f.addRow("帳號", self.account)
+        f.addRow("登入帳號（可修改）", self.new_user)
+        f.addRow("新密碼（至少 8 字）", self.p1)
+        f.addRow("再輸入一次", self.p2)
+        v.addLayout(f)
+        self.state = QLabel("")
+        self.state.setObjectName("muted")
+        v.addWidget(self.state)
+        b = QPushButton("儲存這個帳號")
+        b.setProperty("kind", "primary")
+        b.clicked.connect(self.save)
+        v.addWidget(b)
+        n = QLabel("儲存時也會重新啟用被停用的帳號、解除登入鎖定。完成後關閉視窗，用新的帳號密碼登入。")
+        n.setObjectName("muted")
+        n.setWordWrap(True)
+        v.addWidget(n)
+        v.addStretch()
+        self.stack.addWidget(w)
+
+        self.msg = QLabel("")
+        self.msg.setStyleSheet("color:#c0392b;")
+        self.msg.setWordWrap(True)
+        lay.addWidget(self.msg)
+        close = QPushButton("關閉")
+        close.setAutoDefault(False)
+        close.clicked.connect(self.accept)
+        lay.addWidget(close)
+
+    def enter(self):
+        from scs import support
+        try:
+            self.grant = support.unlock(self.conn, self.key.text())
+        except SCSError as e:
+            self.msg.setText(str(e))
+            return
+        self.msg.setText("")
+        self.load()
+        self.stack.setCurrentIndex(1)
+
+    def load(self, select_id=None):
+        from scs import support
+        from scs.auth import ROLE_LABELS
+        self.rows = support.list_accounts(self.conn, self.grant)
+        self.account.blockSignals(True)
+        self.account.clear()
+        for r in self.rows:
+            self.account.addItem(f"{ROLE_LABELS[r['role']]}：{r['display_name']}（{r['username']}）"
+                                 + ("　已停用" if not r["is_active"] else ""), r["id"])
+            if r["id"] == select_id:
+                self.account.setCurrentIndex(self.account.count() - 1)
+        self.account.blockSignals(False)
+        self.pick()
+
+    def pick(self):
+        i = self.account.currentIndex()
+        if 0 <= i < len(self.rows):
+            r = self.rows[i]
+            self.new_user.setText(r["username"])
+            self.p1.clear()
+            self.p2.clear()
+            self.state.setText(("帳號已停用。" if not r["is_active"] else "")
+                               + (f"登入鎖定到 {r['locked_until'][11:16]}。" if r["locked_until"] else ""))
+
+    def save(self):
+        from scs import support
+        self.msg.setStyleSheet("color:#c0392b;")
+        if self.p1.text() != self.p2.text():
             self.msg.setText("兩次輸入的新密碼不一樣")
             return
+        uid = self.account.currentData()
         try:
-            blob = Path(self.file.text()).read_text(encoding="utf-8") if self.file.text() else ""
-            lic.reset_root_password(self.conn, blob, self.pw1.text())
-        except (SCSError, OSError) as e:
-            self.msg.setText(str(e) if str(e) else "請先選擇重設檔")
+            summary = support.update_account(self.conn, self.grant, uid, self.new_user.text(), self.p1.text() or None)
+        except SCSError as e:
+            self.msg.setText(str(e))
             return
         self.msg.setStyleSheet("color:#1e8449;")
-        self.msg.setText("已重設最高管理員密碼，請用新密碼登入。")
-        self.accept()
+        self.msg.setText("已儲存：" + summary)
+        self.load(uid)
 
 
 class SetupAdminDialog(QDialog):

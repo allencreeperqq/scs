@@ -8,7 +8,6 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLay
                                QPushButton,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from scs.db import get_setting
 from scs import audit, auth, guard, license as lic
 from scs.services import admin, lessons, people
 from ui import alerts
@@ -190,15 +189,21 @@ class AdminPage(QWidget):
         self.lic_label = QLabel()
         self.lic_label.setWordWrap(True)
         v.addWidget(self.lic_label)
-        v.addWidget(QLabel("本機機器碼：把它傳給開發者，開發者在授權工具發布後，連上網路幾分鐘內就會自動啟用授權"
-                           "（不必傳授權檔）："))
+        v.addWidget(QLabel("本機機器碼：把它傳給開發者，開發者會給你一串「授權金鑰」，貼在下面按「啟用授權」："))
         from ui.machine_code import MachineCodeRow
         v.addWidget(MachineCodeRow(self))
-        row = QHBoxLayout()
-        b = QPushButton("匯入授權檔（離線）…")
+        krow = QHBoxLayout()
+        self.key_edit = QLineEdit()
+        self.key_edit.setPlaceholderText("貼上授權金鑰，例如 BAAAA-AB2CD-……（整串複製貼上即可）")
+        self.key_edit.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace;")
+        krow.addWidget(self.key_edit)
+        b = QPushButton("啟用授權")
+        b.setProperty("kind", "primary")
         b.clicked.connect(self.import_license)
-        row.addWidget(b)
-        c = QPushButton("立即檢查授權與維護狀態")
+        krow.addWidget(b)
+        v.addLayout(krow)
+        row = QHBoxLayout()
+        c = QPushButton("立即檢查維護狀態")
         c.clicked.connect(self.check_crl)
         row.addWidget(c)
         d = QPushButton("匯入維護狀態清單檔（離線）…")
@@ -220,9 +225,10 @@ class AdminPage(QWidget):
         rrow.addWidget(rb2)
         rrow.addStretch()
         v.addLayout(rrow)
-        note = QLabel("授權由開發者簽發。系統每天會從固定網址「只下載」一次開發者簽章的維護狀態清單，"
-                      "不會上傳任何資料。開發者停止更新維護（或維護期限已到）後，本軟體仍可正常使用，只是不能再更新程式。"
-                      "沒有匯入授權、或授權不屬於這台電腦時，系統為唯讀模式。")
+        note = QLabel("授權金鑰由開發者依本機機器碼產生，只能在這台電腦使用，永久有效。"
+                      "系統每天會從固定網址「只下載」一次開發者簽章的維護狀態清單，不會上傳任何資料。"
+                      "開發者停止更新維護後，本軟體仍可正常使用，只是不能再更新程式。"
+                      "還沒輸入授權金鑰、或金鑰不屬於這台電腦（例如重灌 Windows）時，系統為唯讀模式。")
         note.setWordWrap(True)
         v.addWidget(note)
 
@@ -442,8 +448,9 @@ class AdminPage(QWidget):
         import scs
         msg = (f"<span style='color:{scs.RED}'>{st.license.message}</span>" if st.license.ended
                else st.license.message)
-        self.lic_label.setText(f"<b>{msg}</b><br/>客戶：{p.get('customer', '—')}　"
-                               f"授權編號：{p.get('license_id', '—')}　到期日：{st.license.expiry_text}")
+        self.lic_label.setText(f"<b>{msg}</b><br/>授權編號：{p.get('license_id', '—')}　"
+                               f"授權期限：{st.license.expiry_text if p else '—'}"
+                               + (f"　客戶：{p['customer']}" if p.get("customer") else ""))
         from scs import rescue
         ri = rescue.info(self.conn)
         self.rescue_label.setText(f"最高管理員救援碼：{'已於 ' + ri['created_at'][:16] + ' 產生' if ri else '尚未產生（最高管理員登入時會產生）'}")
@@ -451,8 +458,7 @@ class AdminPage(QWidget):
         self.crl_label.setText(
             f"維護狀態清單網址：{r['url'] or '（未設定，不做線上檢查）'}<br/>"
             f"目前清單時間：{r['list_issued_at'] or '—'}　最後成功下載：{r['last_success'] or '—'}"
-            + (f"<br/>最後一次失敗：{r['last_error']}（{r['last_attempt']}）" if r["last_error"] else "")
-            + f"<br/>雲端授權清單最後檢查：{get_setting(self.conn, 'lic_bundle_last_attempt') or '—'}")
+            + (f"<br/>最後一次失敗：{r['last_error']}（{r['last_attempt']}）" if r["last_error"] else ""))
 
     def regenerate_rescue(self):
         from scs import rescue
@@ -467,9 +473,12 @@ class AdminPage(QWidget):
             self.load_license()
 
     def import_license(self):
-        path, _ = QFileDialog.getOpenFileName(self, "選擇授權檔", str(Path.home()), "授權檔 (*.txt *.lic);;所有檔案 (*)")
-        if path and alerts.run(self, lic.import_license, self.conn, self.get_session(),
-                               Path(path).read_text(encoding="utf-8"), success="授權已匯入")[0]:
+        key = self.key_edit.text().strip()
+        if not key:
+            alerts.error(self, "請先貼上開發者給的授權金鑰")
+            return
+        if alerts.run(self, lic.import_license_key, self.conn, self.get_session(), key, success="授權已啟用")[0]:
+            self.key_edit.clear()
             self.load_license()
 
     def check_crl(self):

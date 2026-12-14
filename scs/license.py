@@ -1,20 +1,18 @@
-"""授權驗證與撤銷（需求 7）。
+"""授權驗證與維護狀態（需求 7；v1.1.0 改為「授權金鑰」）。
 
-所有簽章檔格式：<base64url(payload JSON)>.<base64url(Ed25519 簽章)>，以開發端私鑰簽發。
+v1.1.0 起：開發者用授權工具輸入門市的機器碼，產生一串「授權金鑰」（scs/keycode.py），
+最高管理員在「系統管理 → 授權」貼上即可啟用。授權永久有效，不會到期，也不再從網路自動取得授權。
 
-授權檔 payload：
-  {"type": "license", "license_id", "customer", "machine" ("*" 表示不綁機器),
-   "issued_at", "expires_on" (null = 不限期，直到開發端撤銷), "features"}
-撤銷清單 payload（開發端放在固定網址，門市程式每天「只下載」一次，不上傳任何資料）：
-  {"type": "revocation_list", "issued_at": "YYYY-MM-DD HH:MM:SS", "revoked": [license_id, ...]}
+維護狀態清單（程式內部稱撤銷清單，開發端放在 GitHub Pages，門市程式每天「只下載」一次，不上傳任何資料）：
+  {"type": "revocation_list", "issued_at": "YYYY-MM-DD HH:MM:SS", "revoked": [授權編號, ...], "all_ended": bool}
+開發者把某個授權編號放進清單，或把 all_ended 設為 true（全部停止更新維護），門市下載到後顯示
+「開發者已經停止更新維護該系統」：所有功能照常使用，只是不能再更新程式（設定頁的程式更新也會顯示紅字）。
 
-「撤銷清單」在畫面與契約上稱為「維護狀態清單」。授權預設「不限期」：開發端把授權編號放進清單
-（「從 GitHub 下架授權」）後，門市下載到清單就顯示「開發者已經停止更新維護該系統」。
-也可簽發有維護到期日的授權，到期後同樣是停止更新維護。被標示停止更新維護的授權檔仍是有效的授權檔（契約第四條第五項）。
+舊版（v1.0.x 以前）的簽章授權檔仍然有效，已啟用的門市升級後不必重新授權。
+簽章檔格式：<base64url(payload JSON)>.<base64url(Ed25519 簽章)>，以開發端私鑰簽發。
 
-・停止更新維護（被撤銷／到期）：開啟程式時提醒一次，按確定後「所有功能照常使用」，只是不能再更新程式
-・沒有授權／授權檔無效／不是這台電腦的授權／系統時間被調回 → 唯讀模式（仍可登入、檢視、匯出報表）
-・連不上網路不會影響使用（v0.8 起取消「超過 14 天沒連網就唯讀」）
+・沒有授權／金鑰不符／不是這台電腦的授權／系統時間被調回 → 唯讀模式（仍可登入、檢視、匯出報表）
+・連不上網路不會影響使用
 """
 import base64
 import hashlib
@@ -28,7 +26,7 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import audit, clock
+from . import audit, clock, keycode
 from .auth import require
 from .config import CLOCK_ROLLBACK_TOLERANCE_MINUTES
 from .db import get_setting, set_setting, transaction
@@ -43,10 +41,12 @@ CRL_CLOCK_SLACK = timedelta(days=1)  # 撤銷清單時間比本機晚超過 1 �
 
 MESSAGES = {
     VALID: "授權有效",
-    MISSING: "尚未取得授權，系統為唯讀模式：請把本機機器碼傳給開發者，開發者發布授權後幾分鐘內會自動啟用",
-    INVALID: "授權檔簽章不符或已損毀，系統為唯讀模式",
+    MISSING: ("尚未輸入授權金鑰，系統為唯讀模式：請把本機機器碼傳給開發者，取得授權金鑰後由最高管理員到"
+              "「系統管理 → 授權」貼上"),
+    INVALID: "授權資料簽章不符或已損毀，系統為唯讀模式：請最高管理員重新輸入授權金鑰",
     EXPIRED: "開發者已經停止更新維護該系統（維護期限已到），本軟體仍可正常使用，但不再提供程式更新",
-    WRONG_MACHINE: "授權不屬於這台電腦，系統為唯讀模式：請把本機機器碼傳給開發者重新發布授權",
+    WRONG_MACHINE: ("授權金鑰不屬於這台電腦（例如換了電腦或重灌 Windows），系統為唯讀模式："
+                    "請把本機機器碼傳給開發者重新產生授權金鑰"),
     CLOCK_ROLLBACK: ("偵測到電腦時間被調回，系統為唯讀模式。請先把電腦時間校正為正確時間；"
                      "校正後仍未恢復，請管理員以上到「首頁 → 系統狀態」按「電腦時間已校正，解除鎖定」"),
     REVOKED: "開發者已經停止更新維護該系統，本軟體仍可正常使用，但不再提供程式更新",
@@ -83,7 +83,7 @@ class LicenseStatus:
     def expiry_text(self):
         if not self.payload:
             return "—"
-        return self.payload.get("expires_on") or "不限期（直到開發端撤銷）"
+        return self.payload.get("expires_on") or "永久授權"
 
     def days_left(self, today):
         if not self.payload or not self.payload.get("expires_on"):
@@ -132,7 +132,7 @@ def _raw_machine_id():
 
 
 def machine_hash(mid):
-    """雲端授權用：機器碼的雜湊（公開的授權清單裡不放機器碼本身）。
+    """v1.0.1～v1.0.2 雲端授權用（已停用，只為了讓當時取得的授權繼續有效）：機器碼的雜湊。
 
     寫成 "h:<雜湊>"：舊版程式（v1.0.0 以前）會把它當成「另一台電腦的機器碼」而拒絕，不會誤當成不綁電腦的授權。
     """
@@ -176,6 +176,12 @@ def parse_and_verify(blob, public_key_b64=None, expected_type="license"):
 def _revoked_ids(conn, public_key_b64=None):
     crl = parse_and_verify(get_setting(conn, "crl_blob"), public_key_b64, "revocation_list")
     return set(crl.get("revoked", [])) if crl else set()
+
+
+def _ended(conn, license_id, public_key_b64=None):
+    """開發者是否已停止更新維護：這個授權編號在清單上，或清單標示「全部停止更新維護」。"""
+    crl = parse_and_verify(get_setting(conn, "crl_blob"), public_key_b64, "revocation_list")
+    return bool(crl) and (bool(crl.get("all_ended")) or license_id in crl.get("revoked", []))
 
 
 def _latest_seen(conn):
@@ -233,13 +239,16 @@ def check(conn, now=None, public_key_b64=None, this_machine=None, url=None):   #
     if not last_seen or now > last_seen:
         set_setting(conn, "clock_last_seen", clock.ts(now))
 
-    blob = get_setting(conn, "license_blob")
+    key = get_setting(conn, "license_key")
+    if key:
+        return _check_key(conn, key, public_key_b64, this_machine)
+    blob = get_setting(conn, "license_blob")          # 舊版授權檔（v1.0.x 以前）
     if not blob:
         return LicenseStatus(MISSING)
     payload = parse_and_verify(blob, public_key_b64)
     if payload is None:
         return LicenseStatus(INVALID)
-    if payload.get("license_id") and payload["license_id"] in _revoked_ids(conn, public_key_b64):
+    if payload.get("license_id") and _ended(conn, payload["license_id"], public_key_b64):
         return LicenseStatus(REVOKED, payload)
     machine = payload.get("machine", "*")
     mine = this_machine or machine_id()
@@ -250,8 +259,45 @@ def check(conn, now=None, public_key_b64=None, this_machine=None, url=None):   #
     return LicenseStatus(VALID, payload)
 
 
+def _pub(public_key_b64):
+    return public_key_b64 if public_key_b64 is not None else PUBLIC_KEY_B64
+
+
+def _check_key(conn, key, public_key_b64=None, this_machine=None):
+    try:
+        data = keycode.verify(_pub(public_key_b64), key, keycode.LICENSE, this_machine or machine_id())
+    except keycode.KeyFormatError:
+        return LicenseStatus(INVALID)
+    if data is None or (this_machine is None and _raw_machine_id() == "unknown"):
+        return LicenseStatus(WRONG_MACHINE)          # 金鑰格式正確但簽章對不上這台電腦的機器碼
+    payload = {"license_id": keycode.license_id(data), "kind": "key", "expires_on": None}
+    if _ended(conn, payload["license_id"], public_key_b64):
+        return LicenseStatus(REVOKED, payload)
+    return LicenseStatus(VALID, payload)
+
+
+def import_license_key(conn, session, key, now=None, public_key_b64=None, this_machine=None):
+    """最高管理員貼上開發者給的授權金鑰（v1.1.0）。回傳授權編號。"""
+    require(session, "license_import")
+    try:
+        data = keycode.verify(_pub(public_key_b64), key, keycode.LICENSE, this_machine or machine_id())
+    except keycode.KeyFormatError as e:
+        raise ValidationError(str(e)) from None
+    if data is None:
+        raise ValidationError("授權金鑰不正確：不是發給這台電腦的金鑰，或複製時有字打錯。"
+                              "請確認提供給開發者的機器碼與本機顯示的一樣")
+    lid = keycode.license_id(data)
+    # 契約：被標示停止更新維護的授權仍是有效授權，可以輸入（例如重灌後）
+    with transaction(conn):
+        set_setting(conn, "license_key", keycode.normalize(key))
+        set_setting(conn, "license_imported_at", clock.ts(now or clock.now()))
+        audit.log(conn, session.user_id, "license.key_import", after={"license_id": lid},
+                  summary=f"輸入授權金鑰（授權編號 {lid}，永久授權）", now=now)
+    return lid
+
+
 def import_license(conn, session, blob, now=None, public_key_b64=None, this_machine=None):
-    """最高管理員匯入開發端寄來的授權檔。"""
+    """舊版授權檔（v1.0.x 以前，保留給自動測試與舊門市資料用；畫面上改為輸入授權金鑰）。"""
     require(session, "license_import")
     payload = parse_and_verify(blob, public_key_b64)
     if payload is None:
@@ -259,47 +305,12 @@ def import_license(conn, session, blob, now=None, public_key_b64=None, this_mach
     machine = payload.get("machine", "*")
     if not machine_matches(machine, this_machine or machine_id()):
         raise ValidationError("這份授權是發給另一台電腦的，請把本機機器碼提供給開發端重新簽發")
-    # 契約第四條第五項：被標示停止更新維護的授權檔仍是有效的授權檔，可以匯入（例如重灌後）
     with transaction(conn):
         set_setting(conn, "license_blob", blob.strip())
         set_setting(conn, "license_imported_at", clock.ts(now or clock.now()))
         audit.log(conn, session.user_id, "license.import", after=payload,
                   summary=f"匯入授權（到期日：{payload.get('expires_on') or '不限期'}）", now=now)
     return payload
-
-
-# ---------- 最高管理員密碼重設檔 ----------
-
-def reset_root_password(conn, blob, new_password, now=None, public_key_b64=None, this_machine=None):
-    """最高管理員忘記密碼：用開發端私鑰簽發的「重設檔」重設密碼。
-
-    重設檔綁定本機機器碼、有效期限（通常 3 天）、每份只能用一次（nonce）。
-    """
-    from .auth import _set_password_raw
-    now = now or clock.now()
-    p = parse_and_verify(blob, public_key_b64, "root_reset")
-    if p is None:
-        raise ValidationError("這不是有效的重設檔（簽章不符或檔案種類錯誤）")
-    if p.get("machine") != (this_machine or machine_id()):
-        raise ValidationError("這份重設檔不是發給這台電腦的，請把本機機器碼提供給開發端")
-    if not p.get("expires_at") or now > clock.parse_ts(p["expires_at"]):
-        raise ValidationError("這份重設檔已經過期，請向開發端重新申請")
-    nonce = p.get("nonce")
-    if not isinstance(nonce, str) or len(nonce) < 16:
-        raise ValidationError("這份重設檔格式不正確（缺少一次性編號），請向開發者重新申請")
-    used = json.loads(get_setting(conn, "used_reset_nonces", "[]"))
-    if nonce in used:
-        raise ValidationError("這份重設檔已經用過了，每份只能用一次")
-    row = conn.execute("SELECT id, display_name FROM users WHERE role = 'admin'").fetchone()
-    if row is None:
-        raise ValidationError("系統還沒有最高管理員")
-    with transaction(conn):
-        _set_password_raw(conn, row["id"], new_password)
-        set_setting(conn, "used_reset_nonces", json.dumps(used + [p["nonce"]]))
-        audit.log(conn, None, "user.root_reset", "user", row["id"], after={"nonce": p["nonce"]},
-                  summary=f"使用開發端重設檔重設最高管理員（{row['display_name']}）的密碼", now=now)
-    from .auth import _root_password_known
-    _root_password_known(conn, new_password, row["id"], now)
 
 
 # ---------- 撤銷清單 ----------
@@ -347,65 +358,17 @@ def apply_revocation_list(conn, blob, now=None, public_key_b64=None, source="fil
     if current and current["issued_at"] == crl["issued_at"]:
         return False, "維護狀態清單沒有變動"
 
-    lic = parse_and_verify(get_setting(conn, "license_blob"), public_key_b64) or {}
-    lid = lic.get("license_id")
-    newly_revoked = bool(lid) and lid in crl.get("revoked", []) and lid not in (current or {}).get("revoked", [])
+    was_ended = check(conn, now, public_key_b64).ended
+    lid = (check(conn, now, public_key_b64).payload or {}).get("license_id")
+    newly_revoked = bool(lid) and not was_ended and (bool(crl.get("all_ended")) or lid in crl.get("revoked", []))
     with transaction(conn):
         set_setting(conn, "crl_blob", blob.strip())
         audit.log(conn, None, "license.crl_update", after={"issued_at": crl["issued_at"],
-                                                           "count": len(crl.get("revoked", []))},
+                                                           "count": len(crl.get("revoked", [])),
+                                                           "all_ended": bool(crl.get("all_ended"))},
                   summary="開發者已經停止更新維護該系統（本軟體仍可正常使用）" if newly_revoked else None,
                   now=now)
     return True, "維護狀態清單已更新"
-
-
-# ---------- 雲端授權清單（v1.0.1） ----------
-#
-# 開發者在授權工具簽發時選「發布到 GitHub」：授權（不含門市名稱、機器碼只放雜湊）放進和維護狀態清單同一個
-# GitHub Pages 儲存庫的 licenses.txt。門市程式下載整份清單、在本機找出屬於自己的那一份並自動啟用：
-# 下載時不送出機器碼或任何資料（契約第三條）。
-#   licenses.txt payload：{"type": "license_bundle", "issued_at", "licenses": [授權檔, ...]}
-
-BUNDLE_TYPE = "license_bundle"
-BUNDLE_NAME = "licenses.txt"
-
-
-def license_bundle_url():
-    url = revocation_url()
-    return url.rsplit("/", 1)[0] + "/" + BUNDLE_NAME if url else ""
-
-
-def apply_license_bundle(conn, blob, now=None, public_key_b64=None, this_machine=None):
-    """套用下載到的授權清單：有屬於這台電腦、而且比目前更新的授權就自動啟用。回傳 (是否有變動, 說明)。"""
-    now = now or clock.now()
-    set_setting(conn, "lic_bundle_last_attempt", clock.ts(now))
-    bundle = parse_and_verify(blob, public_key_b64, BUNDLE_TYPE)
-    if bundle is None:
-        set_setting(conn, "lic_bundle_last_error", "授權清單簽章不符")
-        return False, "授權清單簽章不符，已忽略"
-    set_setting(conn, "lic_bundle_last_error", "")
-    mine = this_machine or machine_id()
-    best = None
-    for b in bundle.get("licenses", [])[:5000]:
-        p = parse_and_verify(b, public_key_b64)
-        if p and p.get("machine", "*") != "*" and machine_matches(p["machine"], mine):
-            if best is None or str(p.get("issued_at", "")) > str(best[1].get("issued_at", "")):
-                best = (b, p)
-    if best is None:
-        return False, "授權清單裡還沒有這台電腦的授權"
-    cur = parse_and_verify(get_setting(conn, "license_blob"), public_key_b64)
-    state = check(conn, now, public_key_b64, this_machine).state
-    if cur and state in USABLE_STATES and (cur.get("license_id") == best[1].get("license_id")
-                                           or str(cur.get("issued_at", "")) >= str(best[1].get("issued_at", ""))):
-        return False, "授權沒有變動"
-    p = best[1]
-    with transaction(conn):
-        set_setting(conn, "license_blob", best[0].strip())
-        set_setting(conn, "license_imported_at", clock.ts(now))
-        audit.log(conn, None, "license.cloud_import", after=p,
-                  summary=f"自動取得開發者在 GitHub 發布的授權（授權編號 {p.get('license_id')}，"
-                          f"維護到期日：{p.get('expires_on') or '不限期'}）", now=now)
-    return True, "已自動取得開發者發布的授權"
 
 
 def revocation_status(conn):

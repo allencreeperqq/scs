@@ -3,7 +3,6 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGridLayout, QHB
                                QLineEdit, QPushButton, QSpinBox, QVBoxLayout)
 
 from scs import clock
-from scs.config import DEFAULT_EXTENSION_DAYS
 from scs.errors import SCSError
 from scs.services import attendance, leave, lessons, payments, review
 from ui import alerts
@@ -38,7 +37,7 @@ class LeaveDialog(QDialog):
         form.addRow("得知方式", self.method)
         form.addRow("原因", self.reason)
         lay.addLayout(form)
-        note = QLabel("學生請假不延長到期日，須在期限內調課；老師請假可申請延長（需管理員以上核准）。\n"
+        note = QLabel("請假不會自動延長到期日，須在期限內調課；來不及時可以「申請延長時間」（每次 7 天，需管理員以上核准）。\n"
                       "課堂開始後才登記的請假，需重新輸入密碼。")
         note.setObjectName("muted")
         note.setWordWrap(True)
@@ -122,11 +121,12 @@ class LessonDialog(QDialog):
                 row.addWidget(bt)
             lr = self.conn.execute("SELECT * FROM leave_requests WHERE lesson_id = ? ORDER BY id DESC LIMIT 1",
                                    (self.lesson_id,)).fetchone()
-            if lr and lr["party"] == "teacher" and not self.conn.execute(
-                    "SELECT 1 FROM payment_extensions WHERE leave_request_id = ? AND status != 'rejected'",
-                    (lr["id"],)).fetchone():
-                bt = QPushButton("申請延長到期日")
-                bt.clicked.connect(lambda: self.do_extension(lr["id"]))
+            if lr and L["payment_id"] and not self.conn.execute(
+                    "SELECT 1 FROM payment_extensions WHERE payment_id = ? AND status = 'pending'",
+                    (L["payment_id"],)).fetchone():
+                bt = QPushButton("申請延長時間")
+                bt.clicked.connect(lambda: self.do_extension(L["payment_id"],
+                                                             "老師請假" if lr["party"] == "teacher" else None))
                 row.addWidget(bt)
         row.addStretch()
         close = QPushButton("關閉")
@@ -224,13 +224,7 @@ class LessonDialog(QDialog):
                       self.lesson_id, reason=reason, success="已標記缺席")[0]:
             self.after()
 
-    def do_extension(self, leave_request_id):
-        days, ok = QInputDialog.getInt(self, "申請延長到期日", "延長天數：", DEFAULT_EXTENSION_DAYS, 1, 60)
-        if not ok:
-            return
-        reason, ok = QInputDialog.getText(self, "申請延長到期日", "原因（老師因素）：")
-        if not ok:
-            return
-        if alerts.run(self, leave.request_extension, self.conn, self.session, leave_request_id, reason, days=days,
-                      success="已送出申請，等待管理員以上核准")[0]:
+    def do_extension(self, payment_id, default_category=None):
+        from ui.extension_dialog import ask_extension
+        if ask_extension(self, self.conn, self.session, payment_id, default_category):
             self.after()

@@ -113,14 +113,14 @@ def run(out_path):
         out, loop = [], QEventLoop()
         f.updated.connect(lambda c, m: (out.append(m), loop.quit()))
         QTimer.singleShot(30_000, loop.quit)
-        f.fetch_now(("crl", "bundle"))
+        f.fetch_now()
         loop.exec()
         if not out:
             raise RuntimeError("逾時")
         if "無法連線" in out[0] or "簽章不符" in out[0]:
             raise RuntimeError(out[0])
         return out[0]
-    check("HTTPS 連線（下載維護狀態清單與授權清單）", https)
+    check("HTTPS 連線（下載維護狀態清單）", https)
 
     ok = all(r["ok"] for r in results)
     import scs

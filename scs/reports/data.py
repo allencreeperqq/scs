@@ -208,7 +208,7 @@ def _without(values, x):
 
 def store_overview(conn, year, month, now=None):
     """整間門市的總資料：上了幾堂課、收了多少錢、消耗多少、預收餘額，以及金額怪異的繳費（查帳用）。"""
-    from ..services.payments import CONSUMING
+    from ..services.payments import CONSUMING, describe
     now = now or clock.now()
     start, end = _month_range(year, month)
     as_of = min(end, now.date())
@@ -249,12 +249,23 @@ def store_overview(conn, year, month, now=None):
     consumed_value = sum(c["value"] for c in by_course.values())
 
     # 收款、沖銷
-    received = [p for p in pays.values() if s <= p["paid_on"] <= e and not p["voided_at"]]
+    # 資料移植不是當月收入（舊系統已經收過），另外列在「資料移植」表
+    received = [p for p in pays.values() if s <= p["paid_on"] <= e and not p["voided_at"] and p["kind"] != "migration"]
     voided = [p for p in pays.values() if p["voided_at"] and s <= p["voided_at"][:10] <= e]
     by_periods = defaultdict(lambda: {"count": 0, "amount": 0})
+    trials = {"count": 0, "amount": 0}
     for p in received:
+        if p["kind"] == "trial":
+            trials["count"] += 1
+            trials["amount"] += p["amount"]
+            continue
         by_periods[p["periods"]]["count"] += 1
         by_periods[p["periods"]]["amount"] += p["amount"]
+    migrations = [{"created_at": p["created_at"][:16], "student": p["student"], "course": label(p["course_type_id"]),
+                   "lessons": p["lessons_total"], "valid_until": p["base_valid_until"], "amount": p["amount"],
+                   "paid_on": p["paid_on"], "note": p["note"] or "", "by": p["by_name"], "voided": bool(p["voided_at"])}
+                  for p in sorted(pays.values(), key=lambda x: x["id"])
+                  if p["kind"] == "migration" and s <= p["created_at"][:10] <= e]
 
     # 到期作廢、預收款餘額（尚未上課的已收款）
     consumed = dict(conn.execute(
@@ -282,7 +293,7 @@ def store_overview(conn, year, month, now=None):
 
     # 金額異常
     per_period = [(p["course_type_id"], p["periods"], p["amount"] / p["periods"])
-                  for p in pays.values() if not p["voided_at"] and p["amount"] > 0]
+                  for p in pays.values() if not p["voided_at"] and p["amount"] > 0 and p["kind"] == "periods"]
     groups = defaultdict(list)
     for ct, n, v in per_period:
         groups[(ct, n)].append(v)
@@ -298,7 +309,9 @@ def store_overview(conn, year, month, now=None):
         money, out = [], []
         if p["voided_at"]:
             out.append(f"已沖銷（{p['void_reason']}）")
-        if p["amount"] == 0:
+        if p["kind"] != "periods":           # 體驗課（可能免費）、資料移植（另有專表）不做金額比對
+            pass
+        elif p["amount"] == 0:
             money.append("金額為 0")
         elif not p["voided_at"]:
             mine = p["amount"] / p["periods"]
@@ -315,12 +328,12 @@ def store_overview(conn, year, month, now=None):
                 money.append("金額尾數不是整十（可能打錯）")
         created = p["created_at"]
         late = (date.fromisoformat(created[:10]) - date.fromisoformat(p["paid_on"])).days
-        if late > 0:
+        if late > 0 and p["kind"] != "migration":
             out.append(f"補登 {late} 天前的繳費")
         hm = int(created[11:13]) * 60 + int(created[14:16])
         if hm < open_min or hm > close_min:
             out.append(f"非營業時間登記（{created[11:16]}）")
-        dup = [q for q in by_enr[p["enrollment_id"]] if q["id"] != p["id"]
+        dup = [q for q in by_enr[p["enrollment_id"]] if q["id"] != p["id"] and p["kind"] == q["kind"] == "periods"
                and not q["voided_at"] and not p["voided_at"]
                and abs((date.fromisoformat(q["paid_on"]) - date.fromisoformat(p["paid_on"])).days) <= DUP_DAYS]
         if dup:
@@ -339,7 +352,7 @@ def store_overview(conn, year, month, now=None):
         if money or other:
             anomalies.append({"id": p["id"], "paid_on": p["paid_on"], "created_at": p["created_at"][:16],
                               "student": p["student"], "course": label(p["course_type_id"]),
-                              "periods": p["periods"], "amount": p["amount"], "by": p["by_name"],
+                              "periods": describe(p), "amount": p["amount"], "by": p["by_name"],
                               "voided": bool(p["voided_at"]), "money": bool(money), "reasons": money + other})
 
     return {
@@ -350,6 +363,8 @@ def store_overview(conn, year, month, now=None):
         "consumed_value": round(consumed_value),
         "received": {"count": len(received), "amount": sum(p["amount"] for p in received)},
         "by_periods": {k: by_periods[k] for k in sorted(by_periods)},
+        "trials": trials,
+        "migrations": migrations,
         "voided": {"count": len(voided), "amount": sum(p["amount"] for p in voided)},
         "forfeited": {"lessons": forfeited["lessons"], "value": round(forfeited["value"])},
         "prepaid": {"lessons": prepaid["lessons"], "value": round(prepaid["value"]), "payments": prepaid["payments"]},

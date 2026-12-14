@@ -15,7 +15,7 @@ from scs.errors import PermissionDenied
 from scs.reports import data, render
 from scs.services import report_lock
 from tests.helpers import ADMIN_PW, STAFF_PW, T0, Base
-from tools.license_tool import Registry, build_crl, set_revoked, sign
+from tools.license_tool import set_all_ended, Registry, build_crl, set_revoked, sign
 
 try:
     from PySide6.QtWidgets import QApplication
@@ -60,10 +60,11 @@ class TestReportKeysFollowRootPassword(Base):
         for pw in (ADMIN_PW, "new-root-pass-9"):
             self.assertNotIn(pw, dump)
 
-    def test_root_reset_file_updates_keys(self):
-        from tools.license_tool import issue_root_reset
-        blob, _ = issue_root_reset(self.key, lic.machine_id(), now=T0)
-        lic.reset_root_password(self.conn, blob, "reset-pass-77", now=T0 + timedelta(minutes=1))
+    def test_support_account_reset_updates_keys(self):                   # v1.1.0：開發者備援帳號
+        from scs import support
+        key, _ = support.new_key(self.key, lic.machine_id(), now=T0)
+        grant = support.unlock(self.conn, key, now=T0 + timedelta(minutes=1))
+        support.update_account(self.conn, grant, self.admin.user_id, None, "reset-pass-77", now=T0 + timedelta(minutes=1))
         self.assertTrue(pdfcrypt.keys_match(report_lock.keys(self.conn), "reset-pass-77"))
 
     def test_upgrade_from_v07_waits_for_root_login(self):
@@ -316,13 +317,10 @@ class TestEndedLicenseUi(Base):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         reg = Registry(Path(tmp.name) / "r.json")
-        lid = json.loads(__import__("base64").urlsafe_b64decode(
-            db.get_setting(self.conn, "license_blob").split(".")[0] + "==")).get("license_id")
-        if not lid:      # 測試用授權沒有編號：直接讓它到期
-            return T0.replace(year=2028)
-        set_revoked(reg, lid, True)
-        lic.apply_revocation_list(self.conn, build_crl(self.key, reg, now=T0)[0], now=T0)
-        return T0
+        set_all_ended(reg, True)                         # 全部停止更新維護
+        when = max(T0, datetime.now()) + timedelta(minutes=5)     # 畫面會用真實時間檢查過一次
+        lic.apply_revocation_list(self.conn, build_crl(self.key, reg, now=when)[0], now=when)
+        return when
 
     def test_settings_footer_notice_and_update_blocked(self):
         from unittest import mock
@@ -442,11 +440,11 @@ class TestContractDrivenRules(Base):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         reg = Registry(Path(tmp.name) / "r.json")
-        from tools.license_tool import issue_license
-        blob, p = issue_license(self.key, reg, "測試教室", now=T0)
+        from tools.license_tool import issue_key
+        key, p = issue_key(self.key, reg, "測試教室", lic.machine_id(), now=T0)
         set_revoked(reg, p["license_id"], True)
         lic.apply_revocation_list(self.conn, build_crl(self.key, reg, now=T0)[0], now=T0)
-        lic.import_license(self.conn, self.admin, blob, now=T0)            # 重灌後重新匯入
+        lic.import_license_key(self.conn, self.admin, key, now=T0)         # 重灌後重新輸入
         st = lic.check(self.conn, T0)
         self.assertTrue(st.ended and st.usable)
 

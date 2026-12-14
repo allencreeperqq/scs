@@ -131,7 +131,7 @@ class TestLeave(Base):
         self.lid = lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-28", "14:30", self.room_a, now=T0)
 
     def test_student_leave_in_advance_no_deduction_and_no_extension(self):
-        lr = leave.request_leave(self.conn, self.staff, self.lid, "student", "病假", "LINE", "發燒", now=T0)
+        leave.request_leave(self.conn, self.staff, self.lid, "student", "病假", "LINE", "發燒", now=T0)
         self.assertEqual(self.status(self.lid), "leave")
         self.assertEqual(self.bal().consumed, 0)
         with self.assertRaises(ConflictError):    # 調課不能超過 12/31
@@ -139,8 +139,7 @@ class TestLeave(Base):
                                     makeup_of=self.lid, now=T0, reason="補課")
         lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-30", "14:30", self.room_a,
                                 makeup_of=self.lid, now=T0, reason="補課")
-        with self.assertRaises(ValidationError):  # 學生請假不能申請延長
-            leave.request_extension(self.conn, self.staff, lr, "想延長", now=T0)
+        self.assertEqual(payments.valid_until(self.conn, self.pay), date(2026, 12, 31))   # 請假本身不延長
 
     def test_late_leave_requires_password(self):
         late = datetime(2026, 12, 28, 15, 0)
@@ -151,16 +150,35 @@ class TestLeave(Base):
         summ = [r["summary"] for r in audit.monthly_summary(self.conn, 2026, 12)]
         self.assertTrue(any("課堂開始後才登記" in s for s in summ))
 
-    def test_teacher_leave_extension_needs_admin_approval(self):
-        lr = leave.request_leave(self.conn, self.staff, self.lid, "teacher", "病假", "電話", "老師生病", now=T0)
-        xid = leave.request_extension(self.conn, self.staff, lr, "老師生病無法於期限內調課", days=7, now=T0)
+    def test_extension_needs_admin_approval_and_can_repeat(self):
+        leave.request_leave(self.conn, self.staff, self.lid, "student", "病假", "電話", "住院", now=T0)
+        with self.assertRaises(ValidationError):            # 原因必須從清單選
+            leave.request_extension(self.conn, self.staff, self.pay, "想延長", now=T0)
+        with self.assertRaises(ValidationError):            # 「其他」要填說明
+            leave.request_extension(self.conn, self.staff, self.pay, "其他", "", now=T0)
+        xid = leave.request_extension(self.conn, self.staff, self.pay, "學生生病／受傷", "住院一週", now=T0)
+        with self.assertRaises(ValidationError):            # 同時只能有一筆待核准
+            leave.request_extension(self.conn, self.staff, self.pay, "家庭因素", now=T0)
         self.assertEqual(payments.valid_until(self.conn, self.pay), date(2026, 12, 31))   # 核准前不生效
         with self.assertRaises(PermissionDenied):
             leave.decide_extension(self.conn, self.staff, xid, True, STAFF_PW, now=T0)
-        new = leave.decide_extension(self.conn, self.admin, xid, True, ADMIN_PW, now=T0)
-        self.assertEqual(new, date(2027, 1, 7))
-        lessons.schedule_lesson(self.conn, self.staff, self.enr, "2027-01-05", "14:30", self.room_a,
+        self.assertEqual(leave.decide_extension(self.conn, self.admin, xid, True, ADMIN_PW, now=T0), date(2027, 1, 7))
+        xid = leave.request_extension(self.conn, self.staff, self.pay, "老師請假", now=T0)    # 可以再延
+        self.assertEqual(leave.decide_extension(self.conn, self.admin, xid, True, ADMIN_PW, now=T0), date(2027, 1, 14))
+        lessons.schedule_lesson(self.conn, self.staff, self.enr, "2027-01-12", "14:30", self.room_a,
                                 makeup_of=self.lid, now=T0, reason="補課")
+        self.assertTrue(self.conn.execute("SELECT 1 FROM audit_logs WHERE summary LIKE '%學生生病／受傷：住院一週%'"
+                                          ).fetchone())
+
+    def test_extension_after_expiry_revives_forfeited(self):
+        late = datetime(2027, 1, 5, 10, 0)
+        payments.log_expired_payments(self.conn, late)
+        self.assertEqual(payments.balance(self.conn, self.pay, late.date()).remaining, 0)
+        xid = leave.request_extension(self.conn, self.admin, self.pay, "學生出國／遠行", now=late)
+        leave.decide_extension(self.conn, self.admin, xid, True, ADMIN_PW, now=late)
+        self.assertEqual(payments.balance(self.conn, self.pay, late.date()).remaining, 4)
+        with self.assertRaises(ValidationError):            # 到期超過 30 天不能申請
+            leave.request_extension(self.conn, self.admin, self.pay, "家庭因素", now=datetime(2027, 3, 1))
 
 
 class TestDailyReview(Base):
@@ -199,8 +217,12 @@ class TestDailyReview(Base):
 
 
 class TestLicense(Base):
-    def test_expired_license_means_maintenance_ended_but_fully_usable(self):     # v0.8
+    def test_legacy_expired_license_means_maintenance_ended_but_fully_usable(self):   # v0.8 舊版授權檔
         import scs.license as lic
+        from tests.helpers import make_license
+        self.conn.execute("DELETE FROM settings WHERE key = 'license_key'")
+        lic.import_license(self.conn, self.admin, make_license(self.key), now=T0)
+        self.assertTrue(lic.check(self.conn, T0).ok)                       # 舊版授權檔升級後仍有效
         later = datetime(2028, 1, 1, 10, 0)
         st = lic.check(self.conn, later)
         self.assertEqual(st.state, lic.EXPIRED)
@@ -209,21 +231,25 @@ class TestLicense(Base):
         self.assertTrue(people.search_students(self.conn, "新生"))
 
     def test_missing_license_is_read_only_but_readable(self):
-        self.conn.execute("DELETE FROM settings WHERE key = 'license_blob'")
+        self.conn.execute("DELETE FROM settings WHERE key = 'license_key'")
         with self.assertRaises(ReadOnlyError):
             people.create_student(self.conn, self.staff, "新生", now=T0)
         self.assertTrue(people.search_students(self.conn, "王"))   # 仍可讀
 
-    def test_tampered_or_foreign_license(self):
-        from tests.helpers import make_license
+    def test_tampered_or_foreign_key(self):
+        from tests.helpers import make_key
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         import scs.license as lic
-        with self.assertRaises(ValidationError):
-            lic.import_license(self.conn, self.admin, make_license(Ed25519PrivateKey.generate()), now=T0)
-        good = make_license(self.key)
-        body, sig = good.split(".")
-        from scs.db import set_setting
-        set_setting(self.conn, "license_blob", body[:-2] + "AA." + sig)
+        from scs.db import get_setting, set_setting
+        with self.assertRaisesRegex(ValidationError, "不正確"):          # 不是開發者的私鑰簽的
+            lic.import_license_key(self.conn, self.admin, make_key(Ed25519PrivateKey.generate()), now=T0)
+        with self.assertRaisesRegex(ValidationError, "長度"):            # 少貼幾個字
+            lic.import_license_key(self.conn, self.admin, make_key(self.key)[:-7], now=T0)
+        good = get_setting(self.conn, "license_key")
+        bad = good[:20] + ("A" if good[20] != "A" else "B") + good[21:]
+        set_setting(self.conn, "license_key", bad)
+        self.assertNotEqual(lic.check(self.conn, T0).state, lic.VALID)
+        set_setting(self.conn, "license_key", "垃圾")
         self.assertEqual(lic.check(self.conn, T0).state, lic.INVALID)
 
     def test_clock_rollback(self):
@@ -233,9 +259,9 @@ class TestLicense(Base):
 
     def test_staff_cannot_import_license(self):
         import scs.license as lic
-        from tests.helpers import make_license
+        from tests.helpers import make_key
         with self.assertRaises(PermissionDenied):
-            lic.import_license(self.conn, self.staff, make_license(self.key), now=T0)
+            lic.import_license_key(self.conn, self.staff, make_key(self.key), now=T0)
 
 
 class TestAuthAndAudit(Base):

@@ -11,7 +11,7 @@ from scs.db import get_setting
 from scs.errors import ReadOnlyError, ValidationError
 from scs.services import people
 from tests.helpers import T0, Base
-from tools.license_tool import Registry, build_crl, issue_license, set_revoked, sign
+from tools.license_tool import Registry, build_crl, issue_key, set_all_ended, set_revoked, sign
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -21,9 +21,9 @@ class TestRevocation(Base):
         super().setUp()
         self.tmp = tempfile.TemporaryDirectory()
         self.reg = Registry(pathlib.Path(self.tmp.name) / "registry.json")
-        blob, self.payload = issue_license(self.key, self.reg, "測試教室", "2027-12-31", now=T0)
-        lic.import_license(self.conn, self.admin, blob, now=T0)
-        self.lid = self.payload["license_id"]
+        key, self.entry = issue_key(self.key, self.reg, "測試教室", lic.machine_id(), now=T0)
+        lic.import_license_key(self.conn, self.admin, key, now=T0)
+        self.lid = self.entry["license_id"]
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -46,6 +46,16 @@ class TestRevocation(Base):
         self.assertEqual(guard.status(self.conn, T0).reasons(), [])
         summ = [r["summary"] for r in audit.monthly_summary(self.conn, 2026, 12)]
         self.assertIn("開發者已經停止更新維護該系統（本軟體仍可正常使用）", summ)
+
+    def test_end_all_stops_every_store(self):                                # v1.1.0：全部停止更新維護
+        set_all_ended(self.reg, True)
+        changed, _ = lic.apply_revocation_list(self.conn, self.crl(T0), now=T0)
+        self.assertTrue(changed)
+        st = lic.check(self.conn, T0)
+        self.assertTrue(st.ended and st.usable)
+        set_all_ended(self.reg, False)
+        lic.apply_revocation_list(self.conn, self.crl(T0 + timedelta(hours=1)), now=T0 + timedelta(hours=1))
+        self.assertTrue(lic.check(self.conn, T0 + timedelta(hours=1)).ok)
 
     def test_unrevoke_with_newer_list(self):
         set_revoked(self.reg, self.lid, True)
@@ -70,10 +80,9 @@ class TestRevocation(Base):
         forged = sign(Ed25519PrivateKey.generate(),
                       {"type": "revocation_list", "issued_at": "2026-12-01 10:00:00", "revoked": [self.lid]})
         self.assertFalse(lic.apply_revocation_list(self.conn, forged, now=T0)[0])
-        license_blob = get_setting(self.conn, "license_blob")
-        self.assertFalse(lic.apply_revocation_list(self.conn, license_blob, now=T0)[0])
-        with self.assertRaises(ValidationError):   # 撤銷清單不能當授權匯入
-            lic.import_license(self.conn, self.admin, self.crl(T0), now=T0)
+        self.assertFalse(lic.apply_revocation_list(self.conn, get_setting(self.conn, "license_key"), now=T0)[0])
+        with self.assertRaises(ValidationError):   # 撤銷清單不能當授權金鑰
+            lic.import_license_key(self.conn, self.admin, self.crl(T0), now=T0)
         self.assertTrue(lic.check(self.conn, T0).ok)
         self.assertTrue(get_setting(self.conn, "crl_last_error"))
 
@@ -81,27 +90,25 @@ class TestRevocation(Base):
         lic.apply_revocation_list(self.conn, self.crl(T0 + timedelta(days=5)), now=T0)
         self.assertEqual(lic.check(self.conn, T0).state, lic.CLOCK_ROLLBACK)
 
-    def test_revoked_license_importable_but_other_machine_not(self):      # 契約第四條第五項（v0.8）
+    def test_revoked_license_importable_but_other_machine_not(self):      # 契約：停止維護的授權仍有效
         set_revoked(self.reg, self.lid, True)
         lic.apply_revocation_list(self.conn, self.crl(T0), now=T0)
-        blob2, p2 = issue_license(self.key, self.reg, "測試教室", "2027-12-31", now=T0)
-        set_revoked(self.reg, p2["license_id"], True)
-        lic.apply_revocation_list(self.conn, self.crl(T0 + timedelta(minutes=1)), now=T0 + timedelta(minutes=1))
-        lic.import_license(self.conn, self.admin, blob2, now=T0 + timedelta(minutes=1))   # 停止維護的授權仍有效
-        self.assertTrue(lic.check(self.conn, T0 + timedelta(minutes=1)).ended)
-        blob3, _ = issue_license(self.key, self.reg, "測試教室", "2027-12-31", machine="other-machine", now=T0)
-        with self.assertRaises(ValidationError):
-            lic.import_license(self.conn, self.admin, blob3, now=T0 + timedelta(minutes=1), this_machine="this")
-        blob4, _ = issue_license(self.key, self.reg, "測試教室", "2027-12-31", machine="this", now=T0)
-        lic.import_license(self.conn, self.admin, blob4, now=T0 + timedelta(minutes=1), this_machine="this")
+        key2, _ = issue_key(self.key, self.reg, "測試教室", lic.machine_id(), now=T0)
+        lic.import_license_key(self.conn, self.admin, key2, now=T0)       # 重灌後重新輸入
+        self.assertTrue(lic.check(self.conn, T0).ok)                      # 新金鑰（新編號）不在清單上
+        lic.import_license_key(self.conn, self.admin, self.entry["key"], now=T0)
+        self.assertTrue(lic.check(self.conn, T0).ended)
+        other, _ = issue_key(self.key, self.reg, "別家店", "ffff0000ffff0000", now=T0)
+        with self.assertRaisesRegex(ValidationError, "這台電腦"):
+            lic.import_license_key(self.conn, self.admin, other, now=T0)
+        self.assertEqual(lic.check(self.conn, T0, this_machine="ffff0000ffff0000").state, lic.WRONG_MACHINE)
 
-    def test_expiry_warning(self):
-        st = lic.check(self.conn, T0)
-        self.assertIsNone(st.warning(T0.date()))
-        later = datetime(2027, 12, 5, 9, 0)
-        st = lic.check(self.conn, later)
+    def test_perpetual_no_expiry_warning(self):
+        far = datetime(2040, 1, 1, 9, 0)
+        st = lic.check(self.conn, far)
         self.assertTrue(st.ok)
-        self.assertIn("剩 26 天", st.warning(later.date()))
+        self.assertIsNone(st.warning(far.date()))
+        self.assertEqual(st.expiry_text, "永久授權")
 
 
 class TestNetworkIsolation(unittest.TestCase):
@@ -125,9 +132,9 @@ class TestNetworkIsolation(unittest.TestCase):
         crl = (ROOT / "ui" / "crl_fetcher.py").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"QUrl\(([^)]*)\)", crl), ["url"])                 # 只在 _request() 裡
         self.assertIn("self.url = lic.revocation_url()", crl)
-        self.assertIn("self.bundle_url = lic.license_bundle_url()", crl)
         self.assertEqual(re.findall(r"(?<!def )_request\(([^)]+)\)", crl), ["url"])
-        self.assertIn('urls = {"crl": self.url, "bundle": self.bundle_url}', crl)
+        self.assertIn('urls = {"crl": self.url}', crl)
+        self.assertNotIn("bundle", crl)
         upd = (ROOT / "ui" / "update_checker.py").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"QUrl\(([^)]*)\)", upd), ["url"])               # 只在 _request() 裡
         self.assertEqual(sorted(re.findall(r"(?<!def )_request\(([^,]+),", upd)), ['feed["package"]["url"]', "self.url"])
@@ -138,24 +145,3 @@ class TestNetworkIsolation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class TestPerpetualLicense(Base):
-    """預設授權不限期：只有開發端主動撤銷才會失效。"""
-
-    def test_perpetual_valid_until_revoked(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        reg = Registry(pathlib.Path(tmp.name) / "r.json")
-        blob, p = issue_license(self.key, reg, "測試教室", now=T0)
-        self.assertIsNone(p["expires_on"])
-        lic.import_license(self.conn, self.admin, blob, now=T0)
-        far = datetime(2040, 1, 1, 9, 0)
-        st = lic.check(self.conn, far)
-        self.assertTrue(st.ok)
-        self.assertIsNone(st.warning(far.date()))
-        self.assertIn("不限期", st.message)
-        people.create_student(self.conn, self.staff, "十年後的學生", now=far)
-        set_revoked(reg, p["license_id"], True, "合約終止")
-        lic.apply_revocation_list(self.conn, build_crl(self.key, reg, now=far)[0], now=far)
-        self.assertEqual(lic.check(self.conn, far).state, lic.REVOKED)

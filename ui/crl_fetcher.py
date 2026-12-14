@@ -1,13 +1,14 @@
-"""下載開發者的維護狀態清單（程式內部稱撤銷清單，需求 7）與雲端授權清單（v1.0.1）。
+"""下載開發者的維護狀態清單（程式內部稱撤銷清單，需求 7）。
+
+v1.1.0 起授權改用「授權金鑰」，不再從網路取得授權；網路只用來得知開發者是否已停止更新維護。
 
 整個程式只有兩個檔案有網路程式碼：這裡，以及 ui/update_checker.py（檢查／下載程式更新）。
 兩者都由 tests/test_license.py 的網路隔離測試把關：
-- 只發出 HTTPS GET，網址固定寫在 scs/license_key.py（授權清單與維護狀態清單在同一個 GitHub Pages）
-- 不附帶任何門市資料、帳號、機器碼或查詢參數：授權清單整份下載，在本機找出屬於自己的授權
+- 只發出 HTTPS GET，網址固定寫在 scs/license_key.py
+- 不附帶任何門市資料、帳號、機器碼或查詢參數
 - 下載內容必須有開發者簽章才會被採用
 
-頻率：維護狀態清單約一天一次；還沒有授權（或授權不屬於這台電腦）時，每 5 分鐘看一次授權清單，
-開發者在授權工具發布後幾分鐘內就會自動啟用；已有授權時授權清單也約一天看一次（例如開發者重新發布）。
+頻率：約一天一次（成功後隔 20 小時；失敗時每 5 分鐘的計時器會再試）。
 """
 import os
 import sqlite3
@@ -20,11 +21,9 @@ from scs import clock, license as lic
 from scs.db import get_setting
 
 CHECK_EVERY = timedelta(hours=20)     # 成功後隔 20 小時再檢查（約一天一次）
-WAIT_LICENSE_EVERY = timedelta(minutes=5)
 POLL_MS = 5 * 60 * 1000
 TIMEOUT_MS = 20_000
 MAX_BYTES = 64 * 1024
-MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 
 
 def _request(url):
@@ -42,7 +41,6 @@ class RevocationFetcher(QObject):
         super().__init__(parent)
         self.conn = conn
         self.url = lic.revocation_url()
-        self.bundle_url = lic.license_bundle_url()
         self.nam = QNetworkAccessManager(self)
         self.reply = None
         self.queue, self.results = [], []
@@ -62,23 +60,17 @@ class RevocationFetcher(QObject):
     def due(self):
         return self._older_than(get_setting(self.conn, "crl_last_download"), CHECK_EVERY)
 
-    def bundle_due(self):
-        last = get_setting(self.conn, "lic_bundle_last_attempt")
-        waiting = not lic.check(self.conn).usable
-        return self._older_than(last, WAIT_LICENSE_EVERY if waiting else CHECK_EVERY)
-
     def maybe_fetch(self):
         try:
-            kinds = (["crl"] if self.due() else []) + (["bundle"] if self.bundle_due() else [])
-            if kinds:
-                self.fetch_now(kinds)
+            if self.due():
+                self.fetch_now()
         except sqlite3.ProgrammingError:      # 資料庫已關閉（程式結束中）
             self.timer.stop()
 
-    def fetch_now(self, kinds=("crl", "bundle")):
+    def fetch_now(self, kinds=("crl",)):
         if not self.url or self.reply is not None:
             return
-        urls = {"crl": self.url, "bundle": self.bundle_url}
+        urls = {"crl": self.url}
         self.queue = [(k, urls[k]) for k in kinds if urls.get(k)]
         self.results = []
         self._next()
@@ -94,29 +86,18 @@ class RevocationFetcher(QObject):
 
     def _done(self):
         reply, self.reply = self.reply, None
-        kind = self.kind
         try:
-            limit = MAX_BYTES if kind == "crl" else MAX_BUNDLE_BYTES
             if reply.error() != QNetworkReply.NoError:
-                if kind == "crl":
-                    lic.record_fetch_failure(self.conn, reply.errorString())
-                    self.results.append((False, "無法連線下載維護狀態清單：" + reply.errorString()))
-                elif reply.error() == QNetworkReply.ContentNotFoundError:
-                    self.results.append((False, "開發者還沒有發布任何雲端授權"))
-                else:
-                    self.results.append((False, "無法連線下載授權清單：" + reply.errorString()))
+                lic.record_fetch_failure(self.conn, reply.errorString())
+                self.results.append((False, "無法連線下載維護狀態清單：" + reply.errorString()))
                 return
-            data = bytes(reply.read(limit + 1))
-            if len(data) > limit:
-                if kind == "crl":
-                    lic.record_fetch_failure(self.conn, "維護狀態清單檔案過大")
+            data = bytes(reply.read(MAX_BYTES + 1))
+            if len(data) > MAX_BYTES:
+                lic.record_fetch_failure(self.conn, "維護狀態清單檔案過大")
                 self.results.append((False, "下載的檔案過大，已忽略"))
                 return
-            text = data.decode("utf-8", "replace")
-            if kind == "crl":
-                self.results.append(lic.apply_revocation_list(self.conn, text, source="download"))
-            else:
-                self.results.append(lic.apply_license_bundle(self.conn, text))
+            self.results.append(lic.apply_revocation_list(self.conn, data.decode("utf-8", "replace"),
+                                                          source="download"))
         except sqlite3.ProgrammingError:
             self.queue = []
         finally:
