@@ -96,7 +96,7 @@ def _sec_overview(rep):
                       + ([["體驗課（1 堂）", trial["count"], _money(trial["amount"]), "—"]] if trial["count"] else [])))
     mig = o.get("migrations") or []
     if mig:
-        out.append(f"<h3>⚠ 資料移植：{len(mig)} 筆（最高管理員手動輸入的剩餘堂數，不算本月收入）</h3>")
+        out.append(f"<h3>⚠ 資料移植：{len(mig)} 筆（手動輸入的舊系統剩餘堂數，不算本月收入）</h3>")
         out.append(_table(["輸入時間", "學生", "課程", "剩餘堂數", "到期日", "金額", "原繳費日", "說明", "輸入人"],
                           [[_e(m["created_at"][5:]), _e(m["student"]), _e(m["course"]), m["lessons"],
                             _e(m["valid_until"]), _money(m["amount"]) + ("<br/>（已沖銷）" if m["voided"] else ""),

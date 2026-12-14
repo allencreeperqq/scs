@@ -5,7 +5,7 @@
 from .. import audit
 from .. import clock
 from ..auth import require
-from ..db import get_setting, set_setting, transaction
+from ..db import set_setting, transaction
 from ..errors import ValidationError
 
 STATUS_KEYS = ("scheduled", "partial", "completed", "leave", "absent")
@@ -68,7 +68,8 @@ def _cast(key, raw):
 
 
 def get_prefs(conn):
-    return {k: _cast(k, get_setting(conn, "ui." + k, v)) for k, v in DEFAULTS.items()}
+    saved = {r[0][3:]: r[1] for r in conn.execute("SELECT key, value FROM settings WHERE key LIKE 'ui.%'")}
+    return {k: _cast(k, saved.get(k, v)) for k, v in DEFAULTS.items()}       # 一次查完（原本每個設定查一次）
 
 
 def lesson_colors(prefs):

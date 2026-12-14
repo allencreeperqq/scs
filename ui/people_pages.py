@@ -1,5 +1,5 @@
 """學生、老師建檔頁（需求 2、6a）。"""
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QPushButton,
@@ -10,6 +10,10 @@ from scs.services import payments, people
 from ui import alerts
 from ui.notify_dialog import mask
 from ui.util import clear_layout, enter_confirms
+
+
+SEARCH_DELAY_MS = 300
+STUDENT_LIST_LIMIT = 5000
 
 
 def table(headers):
@@ -78,7 +82,12 @@ class StudentsPage(QWidget):
         bar.addWidget(h)
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜尋姓名或電話後四碼")
-        self.search.textChanged.connect(self.refresh)
+        # v1.1.4：停止打字 300 毫秒後才查（原本每打一個字、輸入法每選一次字就重查全部學生）
+        self.search_timer = QTimer(self)
+        self.search_timer.setSingleShot(True)
+        self.search_timer.setInterval(SEARCH_DELAY_MS)
+        self.search_timer.timeout.connect(self.refresh)
+        self.search.textChanged.connect(self.search_timer.start)
         bar.addWidget(self.search)
         self.status_filter = QComboBox()
         for text, val in (("全部學生", None), ("在學（不含休）", False), ("只看「休」", True)):
@@ -108,13 +117,17 @@ class StudentsPage(QWidget):
 
     def refresh(self):
         today = clock.now().date()
-        self.rows = people.search_students(self.conn, self.search.text().strip(), limit=2000,
-                                           on_leave=self.status_filter.currentData())
+        rows = people.search_students(self.conn, self.search.text().strip(), limit=STUDENT_LIST_LIMIT + 1,
+                                      on_leave=self.status_filter.currentData())
+        more = len(rows) > STUDENT_LIST_LIMIT
+        self.rows = rows[:STUDENT_LIST_LIMIT]
+        sums = payments.student_summaries(self.conn, today, [s["id"] for s in self.rows])   # 一次算完
         data = []
         for s in self.rows:
-            sm = payments.student_summary(self.conn, s["id"], today)
+            sm = sums[s["id"]]
             data.append([s["name"], "休" if s["on_leave_at"] else "", people.age(s["birthday"], today) or "",
                          mask(s["phone"]), sm["remaining"], sm["next_expiry"] or ""])
+        self.table.setUpdatesEnabled(False)
         fill(self.table, data)
         for i, s in enumerate(self.rows):            # 「休」標籤：灰底橘字
             if s["on_leave_at"]:
@@ -122,7 +135,13 @@ class StudentsPage(QWidget):
                 it.setForeground(QColor("#ffffff"))
                 it.setBackground(QColor("#d9822b"))
                 it.setTextAlignment(Qt.AlignCenter)
-        self.count.setText(f"共 {len(self.rows)} 人")
+        self.table.setUpdatesEnabled(True)
+        if more:      # 原本固定只列 2000 人又沒有提示，看起來像總數
+            self.count.setText(f"只顯示前 {STUDENT_LIST_LIMIT} 人，請用搜尋縮小範圍")
+            self.count.setStyleSheet("color:#d9822b;font-weight:bold;")
+        else:
+            self.count.setText(f"共 {len(self.rows)} 人")
+            self.count.setStyleSheet("")
         self.show_detail()
 
     def current(self):
@@ -171,10 +190,14 @@ class StudentsPage(QWidget):
         et = table(["課程", "老師", "繳費日", "期數／種類", "金額", "剩餘", "到期日"])
         rows = []
         self.pay_ids = []
+        bals = {b.payment_id: b for _, b in payments.balances(self.conn, today, "e.student_id = ?", (s["id"],))}
+        pays = {p["id"]: p for p in self.conn.execute(
+            "SELECT p.* FROM payments p JOIN enrollments e ON e.id = p.enrollment_id WHERE e.student_id = ?",
+            (s["id"],))}
         for e in ens:
             for pid in payments.enrollment_payments(self.conn, e["id"], include_voided=True):
-                p = self.conn.execute("SELECT * FROM payments WHERE id = ?", (pid,)).fetchone()
-                b = payments.balance(self.conn, pid, today)
+                p = pays[pid]
+                b = bals[pid]
                 state = ("已沖銷" if p["voided_at"] else "已到期" if b.expired else b.remaining)
                 rows.append([f"{e['instrument']}{'一二三'[e['level'] - 1]}級", e["teacher"], p["paid_on"],
                              payments.describe(p), f"{p['amount']:,}", state, b.valid_until.isoformat()])
@@ -200,7 +223,7 @@ class StudentsPage(QWidget):
             pay_row.addWidget(vb)
         if self.get_session().can("data_migration"):
             mb = QPushButton("資料移植（手動輸入剩餘堂數）…")
-            mb.setToolTip("只在導入系統、從舊系統搬資料時使用（最高管理員）")
+            mb.setToolTip("只在導入系統、從舊系統搬資料時使用（任何帳號，需重新輸入自己的密碼，列入月報）")
             mb.setStyleSheet("color:#c0392b;")
             mb.clicked.connect(self.migrate)
             pay_row.addWidget(mb)
@@ -390,7 +413,7 @@ class StudentsPage(QWidget):
                 self.refresh()
 
     def migrate(self):
-        """資料移植：最高管理員手動輸入舊系統的剩餘堂數與到期日（保護：警告＋輸入文字＋密碼，列入月報）。"""
+        """資料移植：手動輸入舊系統的剩餘堂數與到期日（任何帳號；保護：警告＋輸入文字＋密碼，列入月報）。"""
         from PySide6.QtCore import QDate
         from scs.config import MIGRATION_MAX_LESSONS
         s = self.current()
@@ -487,8 +510,11 @@ class TeachersPage(QWidget):
     def refresh(self):
         self.rows = people.list_teachers(self.conn)
         labels = {c["id"]: f"{c['instrument']}{'一二三'[c['level'] - 1]}" for c in people.list_course_types(self.conn)}
+        teaches = {}
+        for tid, cid in self.conn.execute("SELECT teacher_id, course_type_id FROM teacher_courses"):  # 一次查完
+            teaches.setdefault(tid, []).append(cid)
         fill(self.table, [["", t["name"], mask(t["phone"]), t["contact"],
-                           "、".join(labels.get(c, "?") for c in people.teacher_course_ids(self.conn, t["id"])),
+                           "、".join(labels.get(c, "?") for c in teaches.get(t["id"], [])),
                            t["note"]] for t in self.rows])
         for i, t in enumerate(self.rows):    # 日曆課堂方塊的外框顏色
             self.table.item(i, 0).setBackground(QColor(people.teacher_color(t["id"], t["color"])))

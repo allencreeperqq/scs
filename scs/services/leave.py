@@ -1,12 +1,13 @@
 """請假、調課與到期日延長（需求 3、10）。
 
 - 請假：不扣堂；請假本身不會延長期限，須在到期日前調課
-- 申請延長時間（v1.1.0）：任何原因（學生生病、出國、老師請假…）都可申請，每次 7 天、次數不限，需管理員以上核准
+- 申請延長時間（v1.1.0）：任何原因（學生生病、出國、老師請假…）都可申請，每次可選 7／14／21／30 天（v1.1.4）、次數不限，
+  需管理員以上核准；首頁可以勾選多筆一次核准（密碼只輸入一次）
 - 課堂開始後才登記請假：需重新輸入密碼並寫原因（避免事後補登）
 """
 from .. import audit, clock
 from ..auth import reauthenticate
-from ..config import DEFAULT_EXTENSION_DAYS
+from ..config import DEFAULT_EXTENSION_DAYS, EXTENSION_DAY_CHOICES
 from ..db import transaction
 from ..errors import ValidationError
 from . import payments
@@ -63,11 +64,14 @@ EXTENSION_REASONS = ("學生生病／受傷", "學生出國／遠行", "家庭�
 EXTENSION_GRACE_DAYS = 30     # 到期後 30 天內仍可申請（核准後作廢的堂數恢復）
 
 
-def request_extension(conn, session, payment_id, category, detail="", now=None):
-    """申請延長某筆繳費的到期日（v1.1.0）：選擇原因（選「其他」必須填寫說明），每次延長 7 天，
+def request_extension(conn, session, payment_id, category, detail="", now=None, days=DEFAULT_EXTENSION_DAYS):
+    """申請延長某筆繳費的到期日（v1.1.0）：選擇原因（選「其他」必須填寫說明），
     待管理員以上核准；核准後可以再申請，次數不限。同一筆繳費同時只能有一筆待核准的申請。
+    v1.1.4：天數可選 7／14／21／30 天（原本固定 7 天）。
     """
     now = begin(conn, session, "extension_request", now)
+    if days not in EXTENSION_DAY_CHOICES:
+        raise ValidationError(f"延長天數只能選 {'／'.join(map(str, EXTENSION_DAY_CHOICES))} 天")
     if category not in EXTENSION_REASONS:
         raise ValidationError(f"請選擇延長原因：{'、'.join(EXTENSION_REASONS)}")
     detail = (detail or "").strip()
@@ -86,7 +90,6 @@ def request_extension(conn, session, payment_id, category, detail="", now=None):
     if conn.execute("SELECT 1 FROM payment_extensions WHERE payment_id = ? AND status = 'pending'",
                     (payment_id,)).fetchone():
         raise ValidationError("這筆繳費已經有一筆延長申請在等待核准")
-    days = DEFAULT_EXTENSION_DAYS
     with transaction(conn):
         cur = conn.execute(
             "INSERT INTO payment_extensions(payment_id, leave_request_id, days, reason, requested_by, requested_at)"
@@ -107,10 +110,25 @@ def pending_extensions(conn):
 def decide_extension(conn, session, extension_id, approve, password, note="", now=None):
     now = begin(conn, session, "extension_decide", now)
     reauthenticate(conn, session, password)
+    return _decide(conn, session, extension_id, approve, note, now)
+
+
+def decide_extensions(conn, session, extension_ids, approve, password, note="", now=None):
+    """批次核准／駁回（v1.1.4）：密碼只輸入一次，每一筆仍各自留下稽核紀錄。任何一筆失敗，整批都不寫入。"""
+    now = begin(conn, session, "extension_decide", now)
+    ids = list(dict.fromkeys(extension_ids))
+    if not ids:
+        raise ValidationError("請先勾選要處理的申請")
+    reauthenticate(conn, session, password)
+    with transaction(conn):
+        return [_decide(conn, session, xid, approve, note, now) for xid in ids]
+
+
+def _decide(conn, session, extension_id, approve, note, now):
     x = row_or_error(conn, "SELECT x.*, s.name AS student FROM payment_extensions x "
                      "JOIN payments p ON p.id = x.payment_id JOIN enrollments e ON e.id = p.enrollment_id "
                      "JOIN students s ON s.id = e.student_id WHERE x.id = ? AND x.status = 'pending'",
-                     (extension_id,), "找不到待核准的延長申請")
+                     (extension_id,), "找不到待核准的延長申請（可能已經被別人處理了）")
     old = payments.valid_until(conn, x["payment_id"])
     status = "approved" if approve else "rejected"
     with transaction(conn):

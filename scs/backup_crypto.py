@@ -129,6 +129,10 @@ def encrypt_file(conn, src, dst):
             chunk = fin.read(CHUNK)
             done += len(chunk)
             last = done >= size
+            if not chunk and not last:          # 加密途中檔案變短：停下來，不要無限寫入空區塊
+                out.close()
+                tmp.unlink(missing_ok=True)
+                raise OSError("備份檔在加密途中被改變（檔案變短），請再備份一次")
             ct = aes.encrypt(base + struct.pack(">I", i), chunk, struct.pack(">IB", i, last))
             out.write(struct.pack(">I", len(ct)) + ct)
             i += 1

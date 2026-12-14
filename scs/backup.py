@@ -77,9 +77,41 @@ EXTRA_DIRNAME = "SSMC備份"              # 第二備份位置（隨身碟等）
 LEGACY_EXTRA_DIRNAME = "DreamON備份"    # v1.1.0 以前的名稱：還原時仍會列出
 
 
+LOW_SPACE_FACTOR = 5       # 剩餘空間不到「再做 5 份備份」就提醒
+
+
+def _mb(n):
+    return f"{n / 1024 / 1024:,.0f} MB" if n < 1024 ** 3 else f"{n / 1024 ** 3:,.1f} GB"
+
+
+def backup_size(conn):
+    """一份備份大約多大（資料庫＋WAL）。"""
+    p = db_path(conn)
+    if p is None:
+        return 0
+    return sum(f.stat().st_size for f in (p, p.with_name(p.name + "-wal")) if f.exists())
+
+
+def check_space(folder, need, what="硬碟"):
+    """備份前檢查剩餘空間（v1.1.4）。空間不夠做一份就丟出 OSError；偏低回傳提醒文字，足夠回傳 None。"""
+    folder = Path(folder)
+    probe = folder
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    free = shutil.disk_usage(probe).free
+    if free < need * 2:
+        raise OSError(f"{what}剩餘空間不足（剩 {_mb(free)}，備份需要約 {_mb(need * 2)}），"
+                      "請清理空間或換一個備份位置")
+    if free < need * LOW_SPACE_FACTOR:
+        return f"{what}剩餘空間偏低（剩 {_mb(free)}，大約只夠再備份 {free // max(need, 1)} 份），請盡快清理"
+    return None
+
+
 def run_daily(conn, keep=30, extra_dir="", now=None):
-    """每日自動備份；回傳 (主要備份檔, 第二位置錯誤訊息或 None)。"""
+    """每日自動備份；回傳 (主要備份檔, 第二位置錯誤訊息或 None)。保留份數不變（R10），只在備份前檢查空間。"""
     now = now or clock.now()
+    need = backup_size(conn)
+    low = check_space(daily_dir(conn), need, "電腦硬碟")
     path = make_backup(conn, daily_dir(conn), PREFIX_DAILY, now)
     rotate(daily_dir(conn), keep)
     extra_error = None
@@ -88,6 +120,7 @@ def run_daily(conn, keep=30, extra_dir="", now=None):
         try:
             target = Path(extra_dir) / EXTRA_DIRNAME
             target.mkdir(parents=True, exist_ok=True)
+            low = check_space(target, need, "第二個備份位置") or low
             if backup_crypto.can_encrypt(conn):        # 隨身碟最容易遺失：放加密檔（審查 S4）
                 backup_crypto.encrypt_file(conn, path, target / (path.name + backup_crypto.SUFFIX))
             else:
@@ -98,6 +131,7 @@ def run_daily(conn, keep=30, extra_dir="", now=None):
             extra_error = f"第二個備份位置無法寫入（{extra_dir}）：{e}"
     set_setting(conn, "backup_last_at", clock.ts(now))
     set_setting(conn, "backup_last_file", str(path))
+    extra_error = extra_error or low
     set_setting(conn, "backup_last_error", extra_error or "")
     return path, extra_error
 

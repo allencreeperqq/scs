@@ -155,10 +155,17 @@ class TestTrialAndMigration(Base):
         self.assertEqual(o["received"]["amount"], 3200 + 300)
         self.assertFalse([a for a in o["anomalies"] if a["id"] == pid and a["money"]])
 
-    def test_migration_root_only_with_password(self):
+    def test_migration_any_role_with_own_password(self):
+        """v1.1.4：資料移植開放給所有帳號（職員也可以），但一定要輸入自己的密碼，而且列入月報。"""
         args = (self.enr, 13, "2027-02-28")
-        with self.assertRaises(PermissionDenied):
-            payments.create_migration(self.conn, self.staff, *args, STAFF_PW, "舊系統", now=T0)
+        with self.assertRaises(AuthError):
+            payments.create_migration(self.conn, self.staff, *args, ADMIN_PW, "舊系統", now=T0)   # 別人的密碼不行
+        sid = payments.create_migration(self.conn, self.staff, self.enr, 2, "2027-02-28", STAFF_PW, "職員移植",
+                                        now=T0)
+        self.assertEqual(payments.balance(self.conn, sid, T0.date()).total, 2)
+        summ = [e["summary"] for e in audit.monthly_summary(self.conn, 2026, 12)]
+        self.assertTrue(any("職員移植" in x for x in summ))
+        payments.void_payment(self.conn, self.admin, sid, "測試", ADMIN_PW, now=T0)
         with self.assertRaises(AuthError):
             payments.create_migration(self.conn, self.admin, *args, "wrong", "舊系統", now=T0)
         with self.assertRaisesRegex(ValidationError, "說明"):

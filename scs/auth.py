@@ -16,6 +16,7 @@ STAFF_PERMS = frozenset({
     "teacher_create", "teacher_update",
     "payment_create", "extension_request",
     "review_sign", "report_export", "rental", "handover",
+    "data_migration",          # v1.1.4：資料移植開放給所有帳號（仍要重新輸入自己的密碼，每筆都列入月報）
 })
 # 管理員（第二級）：日常營運上需要主管決定的事
 MANAGER_PERMS = frozenset({
@@ -24,7 +25,7 @@ MANAGER_PERMS = frozenset({
     "report_password",
 })
 # 只有最高管理員（root）：帳號、授權、稽核紀錄
-ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore", "data_migration"})
+ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore"})
 ADMIN_ONLY_PERMS = MANAGER_PERMS | ROOT_ONLY_PERMS   # 舊名稱，保留相容
 ROLE_PERMS = {"staff": STAFF_PERMS, "manager": STAFF_PERMS | MANAGER_PERMS,
               "admin": STAFF_PERMS | MANAGER_PERMS | ROOT_ONLY_PERMS}

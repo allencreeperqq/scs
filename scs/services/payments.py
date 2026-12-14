@@ -6,9 +6,10 @@
 - completed（已完成）與 absent（缺席未請假）都扣堂；leave、cancelled 不扣
 - 同一學生有多筆繳費時，排課優先使用最早到期的那筆
 - 體驗課（v1.1.0）：1 堂、30 天內有效，每個報名課程只能有一次；除了體驗課，繳費都以「期」計
-- 資料移植（v1.1.0）：導入系統時把舊系統的剩餘堂數與到期日手動輸入；只有最高管理員、要重新輸入密碼，
+- 資料移植（v1.1.0）：導入系統時把舊系統的剩餘堂數與到期日手動輸入；v1.1.4 起任何帳號都可以、要重新輸入密碼，
   一定列入月報摘要與月報的「資料移植」表，不算當月收入
 """
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -106,7 +107,7 @@ def create_migration(conn, session, enrollment_id, lessons, valid_until, passwor
                      paid_on=None, now=None):
     """資料移植：把舊系統的「剩餘堂數」與「到期日」直接輸入成一筆繳費（不受一期 4 堂、30 天的限制）。
 
-    只有最高管理員、要重新輸入密碼、一定要寫說明；列入月報摘要與月報的「資料移植」表。
+    任何帳號（v1.1.4 起，原本只有最高管理員）、要重新輸入自己的密碼、一定要寫說明；列入月報摘要與月報的「資料移植」表。
     amount 是這些剩餘堂數對應的金額（用來計算上課消耗的金額），不算當月收入。
     """
     from ..auth import reauthenticate, require
@@ -202,16 +203,41 @@ class Balance:
         return max(0, self.remaining - self.scheduled)
 
 
+def balances(conn, today, where="1=1", params=()):
+    """一次算出多筆繳費的堂數（固定 3 次查詢，不論幾筆）。where 是 payments p／enrollments e 的條件。
+
+    回傳 [(student_id, Balance), ...]，依繳費日、id 排序。v1.1.4 起學生頁、月報、每日維護都用這個，
+    不再每筆繳費各查 3 次（3 年資料的學生頁從 4.8 秒降到約 0.1 秒）。
+    """
+    today = clock.parse_date(today)
+    base = f"FROM payments p JOIN enrollments e ON e.id = p.enrollment_id WHERE {where}"
+    pays = conn.execute(f"SELECT p.id, p.lessons_total, p.base_valid_until, e.student_id {base} "
+                        "ORDER BY p.paid_on, p.id", params).fetchall()
+    if not pays:
+        return []
+    counts = defaultdict(dict)
+    for pid, st, n in conn.execute(f"SELECT payment_id, status, COUNT(*) FROM lessons "
+                                   f"WHERE payment_id IN (SELECT p.id {base}) GROUP BY payment_id, status", params):
+        counts[pid][st] = n
+    ext = dict(conn.execute(f"SELECT payment_id, SUM(days) FROM payment_extensions WHERE status = 'approved' "
+                            f"AND payment_id IN (SELECT p.id {base}) GROUP BY payment_id", params).fetchall())
+    out = []
+    for p in pays:
+        c = counts.get(p["id"], {})
+        until = date.fromisoformat(p["base_valid_until"]) + timedelta(days=ext.get(p["id"]) or 0)
+        out.append((p["student_id"], Balance(
+            payment_id=p["id"], total=p["lessons_total"],
+            consumed=sum(c.get(s, 0) for s in CONSUMING),
+            completed=c.get("completed", 0), absent=c.get("absent", 0),
+            scheduled=c.get("scheduled", 0), valid_until=until, expired=today > until)))
+    return out
+
+
 def balance(conn, payment_id, today):
-    p = conn.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)).fetchone()
-    counts = dict(conn.execute("SELECT status, COUNT(*) FROM lessons WHERE payment_id = ? GROUP BY status",
-                               (payment_id,)).fetchall())
-    until = valid_until(conn, payment_id)
-    return Balance(
-        payment_id=payment_id, total=p["lessons_total"],
-        consumed=sum(counts.get(s, 0) for s in CONSUMING),
-        completed=counts.get("completed", 0), absent=counts.get("absent", 0),
-        scheduled=counts.get("scheduled", 0), valid_until=until, expired=clock.parse_date(today) > until)
+    found = balances(conn, today, "p.id = ?", (payment_id,))
+    if not found:
+        raise ValidationError("找不到繳費紀錄")
+    return found[0][1]
 
 
 def enrollment_payments(conn, enrollment_id, include_voided=False):
@@ -219,11 +245,7 @@ def enrollment_payments(conn, enrollment_id, include_voided=False):
     return [r[0] for r in conn.execute(sql + " ORDER BY paid_on, id", (enrollment_id,))]
 
 
-def student_summary(conn, student_id, today):
-    """學生卡片顯示用：所有繳費合計。"""
-    rows = conn.execute("SELECT p.id FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
-                        "WHERE e.student_id = ? AND p.voided_at IS NULL", (student_id,)).fetchall()
-    bals = [balance(conn, r[0], today) for r in rows]
+def _summarize(bals):
     active = [b for b in bals if not b.expired]
     return {
         "paid_lessons": sum(b.total for b in bals),
@@ -236,36 +258,71 @@ def student_summary(conn, student_id, today):
     }
 
 
+def student_summaries(conn, today, student_ids=None):
+    """多位學生的摘要 {student_id: 摘要}；student_ids=None 表示全部學生。沒有繳費的學生也會有（全部是 0）。"""
+    if student_ids is None:
+        bals = balances(conn, today, "p.voided_at IS NULL")
+        ids = {r[0] for r in conn.execute("SELECT id FROM students")}
+    else:
+        ids = set(student_ids)
+        bals = []
+        chunk = sorted(ids)
+        for i in range(0, len(chunk), 500):            # SQLite 參數上限
+            part = chunk[i:i + 500]
+            bals += balances(conn, today, f"p.voided_at IS NULL AND e.student_id IN ({','.join('?' * len(part))})",
+                             part)
+    by = defaultdict(list)
+    for sid, b in bals:
+        by[sid].append(b)
+    return {sid: _summarize(by.get(sid, [])) for sid in ids}
+
+
+def student_summary(conn, student_id, today):
+    """學生卡片顯示用：所有繳費合計。"""
+    return student_summaries(conn, today, [student_id])[student_id]
+
+
 def pick_payment_for(conn, enrollment_id, lesson_date):
-    """排課時挑選要扣的繳費：仍有可排堂數、到期日不早於上課日，最早到期優先。"""
+    """排課時挑選要扣的繳費：仍有可排堂數、到期日不早於上課日，最早到期優先。
+
+    v1.1.4：到期日相同時先用體驗課（例如同一天登記體驗課又繳了期數，原本會先扣期數、體驗課留著沒用）。
+    """
     d = clock.parse_date(lesson_date)
+    pays = {r["id"]: r for r in conn.execute("SELECT id, paid_on, kind FROM payments WHERE enrollment_id = ? "
+                                              "AND voided_at IS NULL", (enrollment_id,))}
     candidates = []
-    for pid in enrollment_payments(conn, enrollment_id):
-        p = conn.execute("SELECT paid_on FROM payments WHERE id = ?", (pid,)).fetchone()
-        b = balance(conn, pid, d)
+    for _, b in balances(conn, d, "p.enrollment_id = ? AND p.voided_at IS NULL", (enrollment_id,)):
+        p = pays[b.payment_id]
         if date.fromisoformat(p["paid_on"]) <= d <= b.valid_until and b.unscheduled > 0:
-            candidates.append((b.valid_until, pid))
-    return min(candidates)[1] if candidates else None
+            candidates.append((b.valid_until, p["kind"] != "trial", b.payment_id))
+    return min(candidates)[2] if candidates else None
 
 
 def log_expired_payments(conn, now=None):
-    """每日維護：把剛到期、有作廢堂數的繳費寫入月度摘要（每筆只寫一次）。"""
+    """每日維護：把剛到期、有作廢堂數的繳費寫入月度摘要（每筆只寫一次）。
+
+    v1.1.4：只看「基本到期日已經過了」的繳費（延長只會讓到期日更晚，基本到期日還沒到的一定沒到期），
+    而且一次算完，不再每 30 秒把所有在學繳費各重算一次。
+    """
     now = now or clock.now()
     today = now.date()
-    rows = conn.execute("SELECT p.id, s.name, p.enrollment_id FROM payments p "
-                        "JOIN enrollments e ON e.id = p.enrollment_id JOIN students s ON s.id = e.student_id "
-                        "WHERE p.expired_logged = 0 AND p.voided_at IS NULL").fetchall()
+    names = {r[0]: r[1] for r in conn.execute(
+        "SELECT p.id, s.name FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
+        "JOIN students s ON s.id = e.student_id WHERE p.expired_logged = 0 AND p.voided_at IS NULL "
+        "AND p.base_valid_until < ?", (today.isoformat(),))}
+    if not names:
+        return 0
     logged = 0
-    for r in rows:
-        b = balance(conn, r["id"], today)
+    for _, b in balances(conn, today, "p.expired_logged = 0 AND p.voided_at IS NULL AND p.base_valid_until < ?",
+                         (today.isoformat(),)):
         if not b.expired:
             continue
         with transaction(conn):
-            conn.execute("UPDATE payments SET expired_logged = 1 WHERE id = ?", (r["id"],))
+            conn.execute("UPDATE payments SET expired_logged = 1 WHERE id = ?", (b.payment_id,))
             if b.forfeited:
-                audit.log(conn, None, "payment.expired", "payment", r["id"],
+                audit.log(conn, None, "payment.expired", "payment", b.payment_id,
                           after={"forfeited": b.forfeited, "valid_until": b.valid_until.isoformat()},
-                          summary=f"{r['name']} 的繳費於 {b.valid_until.isoformat()} 到期，"
+                          summary=f"{names[b.payment_id]} 的繳費於 {b.valid_until.isoformat()} 到期，"
                                   f"作廢 {b.forfeited} 堂", now=now)
                 logged += 1
     return logged

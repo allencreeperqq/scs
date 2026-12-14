@@ -1,5 +1,6 @@
 """排課、調課、取消，以及異動後的「已通知」確認清單。"""
 from datetime import datetime, time, timedelta
+from functools import lru_cache
 
 from .. import audit, clock
 from ..config import DEFAULT_FIRST_SLOT, DEFAULT_LAST_SLOT, LESSON_MINUTES, SLOT_MINUTE
@@ -29,8 +30,12 @@ def slots(conn):
     return out
 
 
+@lru_cache(maxsize=256)
 def slot_end(start_time):
-    return (datetime.strptime(start_time, "%H:%M") + timedelta(minutes=LESSON_MINUTES)).strftime("%H:%M")
+    """下課時間（v1.1.4：結果快取，日曆與月報每次都會呼叫上千次）。"""
+    h, m = map(int, start_time.split(":"))
+    total = (h * 60 + m + LESSON_MINUTES) % (24 * 60)      # 與原本 strptime 寫法相同：跨午夜從 00 開始
+    return f"{total // 60:02d}:{total % 60:02d}"
 
 
 def lesson_start(lesson):
@@ -276,6 +281,7 @@ def lessons_between(conn, start_date, end_date, teacher_id=None, room_id=None, s
                     instrument_id=None, course_type_id=None, include_cancelled=False):
     sql = ("SELECT l.*, s.name AS student, s.id AS student_id, t.name AS teacher, r.name AS room, "
            "e.course_type_id, c.instrument_id, i.name AS instrument, c.level, "
+           "(SELECT p.kind FROM payments p WHERE p.id = l.payment_id) AS pay_kind, "
            "(SELECT COUNT(*) FROM attendance a WHERE a.lesson_id = l.id AND a.party = 'student' "
            " AND a.revoked_at IS NULL) AS student_in, "
            "(SELECT COUNT(*) FROM attendance a WHERE a.lesson_id = l.id AND a.party = 'teacher' "

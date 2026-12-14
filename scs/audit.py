@@ -83,7 +83,7 @@ def verify_chain(conn, last=None):
     return None
 
 
-ALWAYS_IN_REPORT = ("payment.migrate",)     # 最高管理員的操作中，一定要列入月報的（資料移植）
+ALWAYS_IN_REPORT = ("payment.migrate",)     # 最高管理員的操作中，一定要列入月報的（資料移植；其他帳號的移植本來就會列入）
 
 
 def monthly_summary(conn, year, month, include_root=False):

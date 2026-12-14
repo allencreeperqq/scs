@@ -2,62 +2,113 @@
 FONT_STACK = "'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Noto Sans CJK TC', 'Noto Sans TC', sans-serif"
 
 # 主題色：light 淺色、dark 午夜模式
+# v1.1.4：毛玻璃（類似 Apple 的半透明卡片）介面。Qt 沒有跨平台的背景模糊，這裡用「漸層背景＋半透明卡片＋
+# 白色細框＋大圓角」模擬，Win10／Win11 看起來一樣，也不會多耗效能。
 THEMES = {
     "light": {
-        "text": "#1f2933", "window": "#f6f7f9", "base": "#ffffff", "alt": "#f0f3f7", "border": "#b8c2cc",
-        "button": "#ffffff", "hover": "#eef4fb", "grid": "#dde3ea", "header": "#e8eef5", "header_border": "#d0d8e0",
-        "muted": "#667788", "card": "#ffffff", "card_border": "#dde3ea", "disabled_text": "#a0a8b0",
-        "disabled_bg": "#f0f0f0", "tooltip": "#ffffe8", "detail": "#ffffff", "placeholder": "#8a94a0",
-        "selection": "#3b82c4",
+        "text": "#1d1d1f", "window": "#f2f4f8", "base": "rgba(255,255,255,0.86)", "alt": "rgba(240,244,250,0.86)",
+        "border": "rgba(60,70,90,0.18)", "button": "rgba(255,255,255,0.78)", "hover": "rgba(255,255,255,0.98)",
+        "grid": "rgba(60,70,90,0.10)", "header": "rgba(246,248,252,0.92)", "header_border": "rgba(60,70,90,0.10)",
+        "muted": "#6e6e73", "card": "rgba(255,255,255,0.66)", "card_border": "rgba(255,255,255,0.95)",
+        "disabled_text": "#a1a1a6", "disabled_bg": "rgba(235,237,241,0.7)", "tooltip": "#fbfbfd",
+        "detail": "rgba(255,255,255,0.78)", "placeholder": "#8e8e93", "selection": "#0a84ff",
+        "bg_top": "#e8eef8", "bg_mid": "#f3f0fa", "bg_bottom": "#eef6f4",
+        "side": "rgba(28,36,50,0.92)", "side_text": "#e6ebf2", "side_hover": "rgba(255,255,255,0.08)",
+        "accent": "#0a84ff", "accent_hover": "#0071e3", "danger": "#ff3b30", "shadow": "rgba(31,45,70,0.10)",
+        "dialog": "#f6f7fb", "solid": "#ffffff",
     },
     "dark": {
-        "text": "#e3e8ef", "window": "#12161c", "base": "#1b2129", "alt": "#20272f", "border": "#3a4553",
-        "button": "#232b35", "hover": "#2c3744", "grid": "#2d3642", "header": "#232b35", "header_border": "#36414e",
-        "muted": "#9aa7b5", "card": "#1b2129", "card_border": "#2d3642", "disabled_text": "#5c6672",
-        "disabled_bg": "#1a1f26", "tooltip": "#2c3744", "detail": "#232b35", "placeholder": "#6f7b88",
-        "selection": "#3b82c4",
+        "text": "#f2f2f7", "window": "#14171f", "base": "rgba(44,48,58,0.86)", "alt": "rgba(52,56,66,0.86)",
+        "border": "rgba(255,255,255,0.14)", "button": "rgba(255,255,255,0.08)", "hover": "rgba(255,255,255,0.16)",
+        "grid": "rgba(255,255,255,0.08)", "header": "rgba(52,56,66,0.95)", "header_border": "rgba(255,255,255,0.08)",
+        "muted": "#a1a1aa", "card": "rgba(40,44,54,0.62)", "card_border": "rgba(255,255,255,0.10)",
+        "disabled_text": "#5c6672", "disabled_bg": "rgba(255,255,255,0.04)", "tooltip": "#2c3140",
+        "detail": "rgba(44,48,58,0.80)", "placeholder": "#7c7c85", "selection": "#0a84ff",
+        "bg_top": "#121826", "bg_mid": "#17142a", "bg_bottom": "#0f1d1d",
+        "side": "rgba(10,12,18,0.88)", "side_text": "#e6ebf2", "side_hover": "rgba(255,255,255,0.08)",
+        "accent": "#0a84ff", "accent_hover": "#409cff", "danger": "#ff453a", "shadow": "rgba(0,0,0,0.35)",
+        "dialog": "#1c2029", "solid": "#1f232c",
     },
 }
 
 APP_QSS = """
 * { font-family: FONT_STACK; font-size: FONT_SIZEpx; }
 QWidget { color: {text}; }
-QMainWindow, QDialog, QScrollArea, QScrollArea > QWidget > QWidget { background: {window}; }
-QListWidget#nav { background: #22303f; color: #dfe6ee; border: none; font-size: NAV_SIZEpx; }
-QListWidget#nav::item { padding: 12px 16px; }
-QListWidget#nav::item:selected { background: #3b82c4; color: white; }
-QPushButton { padding: 6px 14px; border-radius: 4px; border: 1px solid {border}; background: {button}; }
-QPushButton:hover { background: {hover}; }
-QPushButton[kind="primary"] { background: #2f6fb0; color: white; border-color: #2f6fb0; }
-QPushButton[kind="danger"] { background: #c0392b; color: white; border-color: #c0392b; }
-QPushButton:disabled { color: {disabled_text}; background: {disabled_bg}; }
-QLineEdit, QComboBox, QDateEdit, QSpinBox, QPlainTextEdit { padding: 4px; border: 1px solid {border};
-    border-radius: 4px; background: {base}; color: {text}; }
-QComboBox QAbstractItemView { background: {base}; color: {text}; selection-background-color: {selection}; }
-QTableWidget { background: {base}; alternate-background-color: {alt}; gridline-color: {grid}; color: {text}; }
-QHeaderView::section { background: {header}; color: {text}; padding: 4px; border: none;
-    border-right: 1px solid {header_border}; }
+QMainWindow, QDialog#glassWindow {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {bg_top}, stop:0.55 {bg_mid}, stop:1 {bg_bottom}); }
+QDialog, QProgressDialog, QMessageBox { background: {dialog}; }
+QStackedWidget, QStackedWidget > QWidget, QWidget#dashBody { background: transparent; }
+QScrollArea { background: transparent; border: none; }
+QScrollArea > QWidget > QWidget { background: transparent; }
+QDialog QScrollArea > QWidget > QWidget { background: {dialog}; }
+QWidget#side { background: {side}; border-right: 1px solid rgba(255,255,255,0.06); }
+QListWidget#nav { background: transparent; color: {side_text}; border: none; font-size: NAV_SIZEpx; outline: 0;
+    padding: 8px 6px; }
+QListWidget#nav::item { padding: 11px 14px; margin: 2px 4px; border-radius: 10px; }
+QListWidget#nav::item:hover { background: {side_hover}; }
+QListWidget#nav::item:selected { background: {accent}; color: white; }
+QLabel#who { color: {side_text}; padding: 10px 14px; }
+QLabel#progress { color: #ffd479; padding: 6px 14px; }
+QPushButton#logout { background: rgba(255,255,255,0.08); color: #ffffff; border: none; padding: 10px;
+    margin: 6px 10px 12px 10px; border-radius: 10px; }
+QPushButton#logout:hover { background: {accent}; }
+QPushButton { padding: 6px 16px; border-radius: 9px; border: 1px solid {border}; background: {button}; }
+QPushButton:hover { background: {hover}; border-color: {accent}; }
+QPushButton:pressed { background: {border}; }
+QPushButton[kind="primary"] { background: {accent}; color: white; border: 1px solid {accent}; }
+QPushButton[kind="primary"]:hover { background: {accent_hover}; }
+QPushButton[kind="danger"] { background: {danger}; color: white; border: 1px solid {danger}; }
+QPushButton:disabled { color: {disabled_text}; background: {disabled_bg}; border-color: {border}; }
+QLineEdit, QComboBox, QDateEdit, QTimeEdit, QSpinBox, QPlainTextEdit, QTextEdit { padding: 5px 8px;
+    border: 1px solid {border}; border-radius: 8px; background: {base}; color: {text};
+    selection-background-color: {selection}; }
+QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QSpinBox:focus, QPlainTextEdit:focus, QTextEdit:focus {
+    border: 1px solid {accent}; }
+QComboBox QAbstractItemView { background: {solid}; color: {text}; selection-background-color: {selection};
+    border: 1px solid {border}; }
+QTableWidget, QTableView, QListWidget, QTreeWidget { background: {base}; alternate-background-color: {alt};
+    gridline-color: {grid}; color: {text}; border: 1px solid {card_border}; border-radius: 10px;
+    selection-background-color: {selection}; selection-color: white; }
+QHeaderView { background: transparent; }
+QTableWidget::indicator { width: 16px; height: 16px; border-radius: 4px; }
+QTableWidget::indicator:unchecked { background: {solid}; border: 1px solid {muted}; }
+QTableWidget::indicator:checked { background: {accent}; border: 1px solid {accent}; }
+QHeaderView::section { background: {header}; color: {muted}; padding: 6px 4px; border: none;
+    border-bottom: 1px solid {header_border}; font-weight: bold; }
 QTableCornerButton::section { background: {header}; border: none; }
-QLabel#banner { background: #c0392b; color: white; padding: 8px; font-weight: bold; }
+QLabel#banner { background: rgba(255,59,48,0.92); color: white; padding: 10px 14px; font-weight: bold;
+    border-radius: 10px; }
 QLabel#h1 { font-size: H1_SIZEpx; font-weight: bold; }
+QLabel#cardTitle { font-size: CARD_SIZEpx; font-weight: bold; }
 QLabel#muted { color: {muted}; }
-QLabel#detail { background: {detail}; border: 1px solid {card_border}; padding: 8px; }
-QFrame#card { background: {card}; border: 1px solid {card_border}; border-radius: 6px; }
-QGroupBox { border: 1px solid {card_border}; border-radius: 6px; margin-top: 14px; padding-top: 6px; }
-QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; }
-QTabWidget::pane { background: {base}; border: 1px solid {card_border}; }
-QTabBar::tab { background: {header}; color: {text}; padding: 6px 14px; }
-QTabBar::tab:selected { background: {base}; }
-QCalendarWidget QWidget { background: {base}; color: {text}; }
-QToolTip { color: {text}; background: {tooltip}; border: 1px solid {border}; }
-QProgressDialog, QMessageBox { background: {window}; }
+QLabel#detail { background: {detail}; border: 1px solid {card_border}; padding: 8px; border-radius: 10px; }
+QFrame#card { background: {card}; border: 1px solid {card_border}; border-radius: 16px; }
+QGroupBox { background: {card}; border: 1px solid {card_border}; border-radius: 12px; margin-top: 16px;
+    padding-top: 8px; }
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
+QTabWidget::pane { background: {card}; border: 1px solid {card_border}; border-radius: 12px; top: -1px; }
+QTabBar::tab { background: transparent; color: {muted}; padding: 7px 16px; margin-right: 2px;
+    border-top-left-radius: 9px; border-top-right-radius: 9px; }
+QTabBar::tab:selected { background: {card}; color: {text}; font-weight: bold; }
+QTabBar::tab:hover { color: {text}; }
+QSplitter::handle { background: transparent; }
+QCalendarWidget QWidget { background: {solid}; color: {text}; }
+QToolTip { color: {text}; background: {tooltip}; border: 1px solid {border}; border-radius: 6px; padding: 4px; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: {border}; border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: {muted}; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: {border}; border-radius: 4px; min-width: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 """
 
 
 def build_qss(font_size=14, theme="light"):
     t = THEMES.get(theme, THEMES["light"])
     qss = (APP_QSS.replace("FONT_STACK", FONT_STACK).replace("FONT_SIZE", str(font_size))
-           .replace("NAV_SIZE", str(font_size + 1)).replace("H1_SIZE", str(font_size + 6)))
+           .replace("NAV_SIZE", str(font_size + 1)).replace("H1_SIZE", str(font_size + 6))
+           .replace("CARD_SIZE", str(font_size + 2)))
     for k, v in t.items():
         qss = qss.replace("{" + k + "}", v)
     return qss
@@ -68,11 +119,12 @@ def build_palette(theme="light"):
     t = THEMES.get(theme, THEMES["light"])
     p = QPalette()
     colors = {
-        QPalette.Window: t["window"], QPalette.WindowText: t["text"], QPalette.Base: t["base"],
-        QPalette.AlternateBase: t["alt"], QPalette.Text: t["text"], QPalette.Button: t["button"],
+        # 調色盤只能用不透明色（半透明只用在樣式表）
+        QPalette.Window: t["window"], QPalette.WindowText: t["text"], QPalette.Base: t["solid"],
+        QPalette.AlternateBase: t["window"], QPalette.Text: t["text"], QPalette.Button: t["solid"],
         QPalette.ButtonText: t["text"], QPalette.ToolTipBase: t["tooltip"], QPalette.ToolTipText: t["text"],
         QPalette.PlaceholderText: t["placeholder"], QPalette.Highlight: t["selection"],
-        QPalette.HighlightedText: "#ffffff", QPalette.Link: "#5b9bd5" if theme == "dark" else "#2f6fb0",
+        QPalette.HighlightedText: "#ffffff", QPalette.Link: "#409cff" if theme == "dark" else "#0071e3",
         QPalette.BrightText: "#ffffff",
     }
     for role, c in colors.items():

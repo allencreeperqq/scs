@@ -33,6 +33,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=yes
+; 安裝後通知檔案總管重新整理圖示（換圖示後桌面捷徑才會馬上顯示新圖示）
+ChangesAssociations=yes
 ShowLanguageDialog=auto
 
 [Languages]
@@ -58,15 +60,24 @@ Type: files; Name: "{autodesktop}\{#OldAppName}（模擬資料）.lnk"
 Type: filesandordirs; Name: "{autoprograms}\{#OldAppName2}"
 Type: files; Name: "{autodesktop}\{#OldAppName2}.lnk"
 Type: files; Name: "{autodesktop}\{#OldAppName2}（模擬資料）.lnk"
+; 捷徑圖示檔（檔名含版本，避免 Windows 圖示快取沿用舊圖示）
+Type: files; Name: "{app}\ssmc-*.ico"
 
 [Files]
 Source: "..\dist\SCS\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\ui\assets\scs.ico"; DestDir: "{app}"; DestName: "ssmc-{#AppVersion}.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\SCS.exe"
-Name: "{group}\{#AppName}（模擬資料）"; Filename: "{app}\SCS.exe"; Parameters: "--simulate"; Comment: "1000 位學生的模擬資料，每次開啟重新產生，不影響正式資料"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\SCS.exe"; Tasks: desktopicon
-Name: "{autodesktop}\{#AppName}（模擬資料）"; Filename: "{app}\SCS.exe"; Parameters: "--simulate"; Tasks: simicon
+Name: "{group}\{#AppName}"; Filename: "{app}\SCS.exe"; IconFilename: "{app}\ssmc-{#AppVersion}.ico"
+Name: "{group}\{#AppName}（模擬資料）"; Filename: "{app}\SCS.exe"; Parameters: "--simulate"; IconFilename: "{app}\ssmc-{#AppVersion}.ico"; Comment: "1000 位學生的模擬資料，每次開啟重新產生，不影響正式資料"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\SCS.exe"; IconFilename: "{app}\ssmc-{#AppVersion}.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}（模擬資料）"; Filename: "{app}\SCS.exe"; Parameters: "--simulate"; IconFilename: "{app}\ssmc-{#AppVersion}.ico"; Tasks: simicon
 
 [Run]
 Filename: "{app}\SCS.exe"; Description: "立即開啟{#AppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; 程式更新時自動改名的捷徑（ui/shortcuts.py）也一併移除
+Type: files; Name: "{autodesktop}\{#AppName}.lnk"
+Type: files; Name: "{autodesktop}\{#AppName}（模擬資料）.lnk"
+Type: filesandordirs; Name: "{autoprograms}\{#AppName}"

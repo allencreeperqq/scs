@@ -1,9 +1,9 @@
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QEvent, QObject, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow, QPushButton,
-                               QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow, QPushButton,
+                               QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from scs import auth, clock, guard
 from scs.services import payments, prefs as prefs_svc, review
@@ -21,6 +21,58 @@ from ui.style import apply_prefs
 
 REVIEW_REMIND_MINUTES = 10
 ADMIN_TAB_PERMS = ("user_manage", "room_manage", "license_import", "audit_view", "backup_restore")
+
+
+class LazyPages:
+    """左側選單的各頁：第一次點進去才建立（v1.1.4，原本啟動時全部建好，3 年資料光學生頁就要 4.9 秒）。
+
+    用起來像 [(名稱, 頁面), ...]：取用某一頁（索引、迭代）時才建立那一頁。
+    只需要名稱時用 names，不會建立任何頁面。
+    """
+
+    def __init__(self, stack, entries, on_built):
+        self.stack, self.entries, self.on_built = stack, entries, on_built     # entries: [(名稱, 建立函式)]
+        self.built = {}
+        self.names = [n for n, _ in entries]
+        for _ in entries:
+            stack.addWidget(QWidget())                                         # 先放空白頁占位
+
+    def page(self, i):
+        if i not in self.built:
+            w = self.entries[i][1]()
+            # 每頁外面包一層捲動區：頁面內容比視窗高（例如報表頁約 900 像素）時出現捲軸，
+            # 而不是把整個視窗撐得比螢幕還高（1366×768 小筆電、125%／150% 縮放時按鈕會跑到螢幕外）
+            wrap = QScrollArea()
+            wrap.setObjectName("pageScroll")
+            wrap.setWidgetResizable(True)
+            wrap.setFrameShape(QFrame.NoFrame)
+            wrap.setWidget(w)
+            old = self.stack.widget(i)
+            current = self.stack.currentIndex()
+            self.stack.removeWidget(old)
+            old.deleteLater()
+            self.stack.insertWidget(i, wrap)
+            if current == i:
+                self.stack.setCurrentIndex(i)
+            self.built[i] = w
+            self.on_built(w)
+        return self.built[i]
+
+    def built_page(self, i):
+        return self.built.get(i)
+
+    def __len__(self):
+        return len(self.entries)
+
+    def __getitem__(self, i):
+        i = range(len(self))[i]
+        return self.names[i], self.page(i)
+
+    def __iter__(self):
+        return (self[i] for i in range(len(self)))
+
+    def __bool__(self):
+        return bool(self.entries)
 
 
 class ActivityFilter(QObject):
@@ -51,7 +103,7 @@ class MainWindow(QMainWindow):
         h.setSpacing(0)
         side = QWidget()
         side.setObjectName("side")
-        side.setStyleSheet("QWidget#side { background: #22303f; }")
+        side.setAttribute(Qt.WA_StyledBackground, True)
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 0)
         self.prefs = prefs_svc.get_prefs(conn)
@@ -59,19 +111,25 @@ class MainWindow(QMainWindow):
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(self.prefs["nav_width"])
         sv.addWidget(self.nav)
+        self.progress = QLabel()
+        self.progress.setObjectName("progress")
+        self.progress.setWordWrap(True)
+        self.progress.setVisible(False)
+        sv.addWidget(self.progress)
         self.who = QLabel()
-        self.who.setStyleSheet("color:#dfe6ee;padding:10px;")
+        self.who.setObjectName("who")
         self.who.setWordWrap(True)
         sv.addWidget(self.who)
         out = QPushButton("登出")
-        out.setStyleSheet("QPushButton { background: #33475b; color: #ffffff; border: none; padding: 10px; }"
-                          "QPushButton:hover { background: #3b82c4; }")
+        out.setObjectName("logout")
         out.clicked.connect(self.logout)
         sv.addWidget(out)
         h.addWidget(side)
 
         right = QWidget()
         rv = QVBoxLayout(right)
+        rv.setContentsMargins(18, 14, 18, 14)
+        rv.setSpacing(10)
         self.banner = QLabel()
         self.banner.setObjectName("banner")
         self.banner.setWordWrap(True)
@@ -89,11 +147,13 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(30_000)
         payments.log_expired_payments(conn)
+        self.expired_checked_on = clock.now().date()
+        self.history_busy = False
         from scs.services import report_lock
         report_lock.migrate_storage(conn)              # 舊的固定遮罩 → DPAPI（審查 S1、S2）
         self.security_warnings = self.security_check()
         self.daily_backup()
-        self.export_history()
+        QTimer.singleShot(1500, self.export_history)    # 視窗先出現，總表 PDF 之後一個月一個月慢慢做
         self.fetcher = RevocationFetcher(conn, self)
         self.fetcher.updated.connect(self.on_license_fetched)
         self.fetcher.start()
@@ -152,26 +212,31 @@ class MainWindow(QMainWindow):
             self.stack.removeWidget(w)
             w.deleteLater()
         self.nav.clear()
-        gs = self.get_session
-        self.pages = [("首頁", Dashboard(self.conn, gs)), ("日曆", CalendarPage(self.conn, gs)),
-                      ("交接事項", HandoverPage(self.conn, gs)),
-                      ("學生", StudentsPage(self.conn, gs)), ("老師", TeachersPage(self.conn, gs)),
-                      ("報表", ReportsPage(self.conn, gs)), ("設定", SettingsPage(self.conn, gs))]
+        conn, gs = self.conn, self.get_session
+        entries = [("首頁", lambda: Dashboard(conn, gs)), ("日曆", lambda: CalendarPage(conn, gs)),
+                   ("交接事項", lambda: HandoverPage(conn, gs)),
+                   ("學生", lambda: StudentsPage(conn, gs)), ("老師", lambda: TeachersPage(conn, gs)),
+                   ("報表", lambda: ReportsPage(conn, gs)), ("設定", lambda: SettingsPage(conn, gs))]
         if any(self.session.can(p) for p in ADMIN_TAB_PERMS):
-            self.pages.append(("系統管理", AdminPage(self.conn, gs)))
-        for name, page in self.pages:
+            entries.append(("系統管理", lambda: AdminPage(conn, gs)))
+        self.pages = LazyPages(self.stack, entries, self._page_built)
+        for name in self.pages.names:
             self.nav.addItem(name)
-            self.stack.addWidget(page)
-            if hasattr(page, "changed"):
-                page.changed.connect(self.on_changed)
         self.who.setText(f"{self.session.display_name}\n（{self.session.role_label}）")
+
+    def _page_built(self, page):
+        if hasattr(page, "changed"):
+            page.changed.connect(self.on_changed)
+
+    def page_names(self):
+        return list(self.pages.names)
 
     def goto_admin_tab(self, tab):
         """tab：分頁名稱（例如「教室與時段」）。"""
-        for i, (name, page) in enumerate(self.pages):
+        for i, name in enumerate(self.pages.names):
             if name == "系統管理":
                 self.nav.setCurrentRow(i)
-                page.select_tab(tab)
+                self.pages.page(i).select_tab(tab)
 
     def apply_settings(self):
         """設定頁儲存後：重新套用字體、顏色、選單寬度並重建各頁。"""
@@ -185,26 +250,28 @@ class MainWindow(QMainWindow):
     def switch(self, i):
         if i < 0:
             return
+        fresh = i not in self.pages.built
+        page = self.pages.page(i)
         self.stack.setCurrentIndex(i)
-        page = self.pages[i][1]
-        for m in ("refresh", "reload", "reload_filters"):
-            if hasattr(page, m):
-                getattr(page, m)()
-                break
+        if not fresh:                         # 剛建立的頁面已經是最新的，不用再查一次
+            for m in ("refresh", "reload", "reload_filters"):
+                if hasattr(page, m):
+                    getattr(page, m)()
+                    break
         self.update_status()
 
     def on_changed(self):
         self.update_status()
 
-    def update_badges(self):
-        """左側選單「交接事項」顯示未完成件數。"""
+    def update_badges(self, st=None):
+        """左側選單「交接事項」顯示未完成件數。st：已經算好的 guard.status（一次 tick 只算一次）。"""
         from scs.services import handover
         import scs
         from scs import update_feed, updater
         n = handover.open_count(self.conn)
-        st = guard.status(self.conn).license
-        new = update_feed.status(self.conn, scs.__version__, updater.runtime_version(), st.ok)["state"]
-        for i, (name, _) in enumerate(self.pages):
+        lic_ok = (st or guard.status(self.conn)).license.ok
+        new = update_feed.status(self.conn, scs.__version__, updater.runtime_version(), lic_ok)["state"]
+        for i, name in enumerate(self.pages.names):
             if name == "交接事項" and i < self.nav.count():
                 self.nav.item(i).setText(f"交接事項（{n}）" if n else "交接事項")
             if name == "設定" and i < self.nav.count():
@@ -212,19 +279,19 @@ class MainWindow(QMainWindow):
 
     def on_update_checked(self, _ok, _msg):
         self.update_badges()
-        page = self.pages[self.stack.currentIndex()][1] if self.pages else None
+        page = self.pages.built_page(self.stack.currentIndex()) if self.pages else None
         if isinstance(page, SettingsPage):
             page.refresh()
 
     def update_status(self):
-        self.update_badges()
         st = guard.status(self.conn)
+        self.update_badges(st)
         reasons = st.reasons()
         warns = getattr(self, "security_warnings", [])
         self.banner.setVisible(bool(reasons or warns))
         if warns:
             self.banner.setText("⚠ 安全警示：" + "　".join(warns) + ("　｜　" + "　".join(reasons) if reasons else ""))
-            self.banner.setStyleSheet("background:#c0392b;color:white;font-weight:bold;")
+            self.banner.setStyleSheet("")          # 紅色（樣式表的 #banner）
         elif reasons:
             prefix = "🔒 唯讀模式：" if st.read_only_for(self.session) else "⚠ "
             self.banner.setText(prefix + "　".join(reasons))
@@ -249,8 +316,10 @@ class MainWindow(QMainWindow):
             return
         self.update_status()
         from scs import anchor
-        anchor.save(self.conn)                          # 每 30 秒記下稽核錨點（只記已寫入的紀錄）
-        payments.log_expired_payments(self.conn, now)
+        anchor.save(self.conn)                          # 稽核錨點（內容沒變就不寫）
+        if self.expired_checked_on != now.date():       # 到期作廢一天算一次就夠（換日時）
+            payments.log_expired_payments(self.conn, now)
+            self.expired_checked_on = now.date()
         self.daily_backup(now)
         self.export_history(now)
         snoozed = self.review_snoozed_until and now < self.review_snoozed_until
@@ -273,19 +342,48 @@ class MainWindow(QMainWindow):
             self.banner.setText(f"⚠ 自動備份失敗：{e}")
 
     def export_history(self, now=None):
-        """每月自動匯出總表到 history 資料夾；失敗只記錄，不影響使用。"""
+        """每月自動匯出總表到 history 資料夾；失敗只記錄，不影響使用。
+
+        v1.1.4：不在開程式時一次做完（3 年資料一份要 12 秒，畫面會「沒有回應」）。
+        視窗出現後才開始，一次只做一個月，做完一個月先讓畫面喘口氣再做下一個；左下角顯示進度。
+        """
         from ui import history
+        if self.history_busy:
+            return
         try:
-            if history.months_due(self.conn, (now or clock.now()).date()):
-                history.export_due(self.conn, now)
+            due = history.months_due(self.conn, (now or clock.now()).date())
+            if not due or not history.can_export(self.conn):
+                return
+            y, m = due[0]
+            self.history_busy = True
+            self.set_progress(f"正在產生 {y} 年 {m} 月總表…（剩 {len(due)} 個月）")
+            QApplication.processEvents()
+            history.export_one(self.conn, y, m, now)
         except Exception as e:      # noqa: BLE001 — 匯出失敗不能讓程式停住
+            import sqlite3
             import traceback
-            path = history.db_path(self.conn)
-            if path:
-                from scs import errlog
-                errlog.write(path.parent / "error.log", "自動匯出總表失敗", traceback.format_exc())
+            self.history_busy = False
+            self.set_progress("")
+            if isinstance(e, sqlite3.ProgrammingError):     # 資料庫已關閉（程式正在結束）
+                return
+            try:
+                path = history.db_path(self.conn)
+                if path:
+                    from scs import errlog
+                    errlog.write(path.parent / "error.log", "自動匯出總表失敗", traceback.format_exc())
+            except Exception:       # noqa: BLE001
+                pass
             self.banner.setVisible(True)
             self.banner.setText(f"⚠ 自動匯出上個月總表失敗：{e}（詳見 error.log）")
+            return
+        self.history_busy = False
+        self.set_progress("")
+        if len(due) > 1:
+            QTimer.singleShot(300, lambda: self.export_history(now))
+
+    def set_progress(self, text):
+        self.progress.setText(text)
+        self.progress.setVisible(bool(text))
 
     def open_review(self, day=None, auto=False):
         """開啟核對視窗。整個程式同一時間只會有一個核對視窗（自動跳出與手動開啟共用這裡）。

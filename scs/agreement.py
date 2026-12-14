@@ -12,14 +12,14 @@ from . import audit, clock
 from .db import get_setting, set_setting, transaction
 from .errors import PermissionDenied
 
-VERSION = "2026-12-14b"    # 同意紀錄用的版本代號（改字就要換代號；2026-12-14b：改名 SSMC、授權金鑰綁門市名稱）
+VERSION = "2026-12-14c"    # 同意紀錄用的版本代號（改字就要換代號；2026-12-14c：資料移植開放給職員以上）
 TITLE = "Student system of Music center（SSMC）軟體授權使用契約"
 SETTING = "agreement_accepted"
 
 TEXT = """\
 Student system of Music center（SSMC）軟體授權使用契約
 
-契約版本：2026-12-14b
+契約版本：2026-12-14c
 
 本契約由「Student system of Music center」（簡稱「SSMC」）之開發者潘宇綸（以下稱「開發者」）與安裝並使用本軟體之門市或機構（以下稱「使用者」）訂定。使用者之最高管理員按下「同意」，即表示使用者已詳細閱讀、了解並同意本契約全部條款；如不同意，請按「不同意」並停止安裝及使用本軟體。
 
@@ -95,7 +95,7 @@ Student system of Music center（SSMC）軟體授權使用契約
 
 四、使用者請求開發者協助處理問題，致開發者接觸門市資料者，開發者僅得於協助之必要範圍內使用，並應保守秘密；協助完成後，開發者不得留存任何門市資料。
 
-五、使用者導入本軟體時，得由最高管理員以「資料移植」功能手動輸入舊有之剩餘堂數及到期日。移植資料之正確性由使用者負責；每一筆移植均列入月報。
+五、使用者導入本軟體時，得由使用者之任何帳號（職員以上）以「資料移植」功能手動輸入舊有之剩餘堂數及到期日，輸入時須再次輸入該帳號之密碼。移植資料之正確性由使用者負責；每一筆移植均列入月報。
 
 第六條　帳號、密碼及報表加密
 

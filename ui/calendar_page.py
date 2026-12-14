@@ -116,12 +116,14 @@ class LessonChip(QPushButton):
         st = lesson_state(r)
         marks = ("學✔" if r["student_in"] else "學☐") + ("師✔" if r["teacher_in"] else "師☐")
         course = f"{r['instrument']}{'一二三'[r['level'] - 1]}"
+        trial = "pay_kind" in r.keys() and r["pay_kind"] == "trial"
+        name = ("【體驗】" if trial else "") + r["student"]        # v1.1.4：體驗課在日曆上標示，老師一看就知道
         if compact:
-            text = f"{r['start_time']} {r['student']}"
+            text = f"{r['start_time']} {name}"
         elif detail == "compact":
-            text = f"{r['student']}｜{course}"
+            text = f"{name}｜{course}"
         else:
-            text = f"{r['student']}｜{course}　{marks}\n{r['teacher']}・{r['room']}"
+            text = f"{name}｜{course}　{marks}\n{r['teacher']}・{r['room']}"
         super().__init__(text)
         bg, fg = LESSON_COLORS[st]
         edge = f"3px solid {border}" if border else f"1px solid {fg}55"
@@ -131,7 +133,8 @@ class LessonChip(QPushButton):
         # 只有「已排定、雙方都還沒簽到」的課可以拖曳調課
         self.draggable = st == "scheduled"
         self.setToolTip(f"{r['lesson_date']} {r['start_time']}–{lessons.slot_end(r['start_time'])}\n"
-                        f"{r['student']}／{r['teacher']}／{r['room']}\n"
+                        + ("體驗課（1 堂）\n" if trial else "")
+                        + f"{r['student']}／{r['teacher']}／{r['room']}\n"
                         f"簽到：{marks}　狀態：{lessons.STATUS_LABELS[r['status']]}"
                         + ("\n（可按住拖曳到其他格子調課）" if self.draggable else ""))
         self.lesson_id = r["id"]

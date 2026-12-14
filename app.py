@@ -103,6 +103,9 @@ def main():
     import scs
     app.setApplicationName(scs.APP_NAME)
     app.setWindowIcon(QIcon(str(ICON_PATH)))
+    from ui.util import FitToScreen
+    app._fit_filter = FitToScreen.install()          # 視窗比螢幕大（小筆電、螢幕縮放）時自動縮到螢幕裡
+    app.installEventFilter(app._fit_filter)
     install_error_handler(Path(args.db).parent / "error.log")
     if args.simulate:
         apply_theme(app)
@@ -140,6 +143,9 @@ def main():
         win.title_suffix = "【模擬資料｜每次開啟都會重新產生，不影響正式資料】"
         win.refresh_title()
     win.show()
+    from ui import shortcuts                                  # 程式更新後，桌面／開始功能表捷徑換成新圖示與新名稱
+    shortcuts.fix_in_background(real_db.parent, ICON_PATH.with_suffix(".ico"), scs.APP_NAME,
+                                Path(args.db).parent / "error.log")
     return app.exec()
 
 

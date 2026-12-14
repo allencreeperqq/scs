@@ -76,6 +76,18 @@ def export_month(conn, year, month, folder, now=None, keys=None):
     return path
 
 
+def can_export(conn):
+    from scs.services import report_lock
+    return history_dir(conn) is not None and report_lock.is_set(conn)
+
+
+def export_one(conn, year, month, now=None):
+    """匯出一個月並記下進度（主視窗一次做一個月，中間讓畫面更新）。"""
+    path = export_month(conn, year, month, history_dir(conn), now)
+    set_setting(conn, "history_last_month", f"{year}-{month:02d}")
+    return path
+
+
 def export_due(conn, now=None):
     """匯出所有到期的月份，回傳產生（或已存在）的檔案路徑。"""
     now = now or clock.now()

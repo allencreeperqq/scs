@@ -148,10 +148,10 @@ class TestV4Screens(Base):
 
     def test_dark_mode_applies(self):
         from PySide6.QtGui import QPalette
-        from ui.style import apply_prefs
+        from ui.style import THEMES, apply_prefs
         p = prefs.get_prefs(self.conn)
         apply_prefs(self.app, dict(p, theme="dark"))
-        self.assertEqual(self.app.palette().color(QPalette.Base).name(), "#1b2129")
+        self.assertEqual(self.app.palette().color(QPalette.Base).name(), THEMES["dark"]["solid"])
         apply_prefs(self.app, dict(p, theme="light"))
         self.assertEqual(self.app.palette().color(QPalette.Base).name(), "#ffffff")
 

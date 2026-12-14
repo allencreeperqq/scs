@@ -147,6 +147,11 @@ CREATE TABLE IF NOT EXISTS lessons (
 );
 CREATE INDEX IF NOT EXISTS ix_lessons_date ON lessons(lesson_date, start_time);
 CREATE INDEX IF NOT EXISTS ix_lessons_payment ON lessons(payment_id);
+-- v1.1.4（效能）：學生摘要、月報按學生／報名查繳費與課堂
+CREATE INDEX IF NOT EXISTS ix_enrollments_student ON enrollments(student_id);
+CREATE INDEX IF NOT EXISTS ix_payments_enrollment ON payments(enrollment_id);
+CREATE INDEX IF NOT EXISTS ix_lessons_enrollment ON lessons(enrollment_id);
+CREATE INDEX IF NOT EXISTS ix_extensions_payment ON payment_extensions(payment_id, status);
 
 -- 簽到：每次勾選一筆，記錄登記人（需求 6e）
 CREATE TABLE IF NOT EXISTS attendance (

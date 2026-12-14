@@ -58,14 +58,20 @@ def list_users(conn, session):
 
 
 def expiring_soon(conn, today, days=14):
-    """到期前 N 天內，剩餘堂數多於已排課數（可能會作廢）的繳費。"""
+    """到期前 N 天內，剩餘堂數多於已排課數（可能會作廢）的繳費。
+
+    v1.1.4：一次算完（原本每筆在學繳費各查 3 次，首頁每次重新整理都要跑一遍）。
+    """
     from datetime import timedelta
     from . import payments
+    where = ("s.archived_at IS NULL AND s.on_leave_at IS NULL AND p.expired_logged = 0 AND p.voided_at IS NULL")
+    names = {r[0]: r[1] for r in conn.execute(
+        "SELECT p.id, s.name FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
+        f"JOIN students s ON s.id = e.student_id WHERE {where}")}
     out = []
-    for r in conn.execute("SELECT p.id, s.name AS student FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
-                          "JOIN students s ON s.id = e.student_id WHERE s.archived_at IS NULL AND s.on_leave_at IS NULL "
-                          "AND p.expired_logged = 0 AND p.voided_at IS NULL"):
-        b = payments.balance(conn, r["id"], today)
+    for _, b in payments.balances(conn, today, f"p.id IN (SELECT p.id FROM payments p JOIN enrollments e ON "
+                                               f"e.id = p.enrollment_id JOIN students s ON s.id = e.student_id "
+                                               f"WHERE {where})"):
         if not b.expired and b.valid_until <= today + timedelta(days=days) and b.unscheduled > 0:
-            out.append({"student": r["student"], "valid_until": b.valid_until, "unscheduled": b.unscheduled})
+            out.append({"student": names[b.payment_id], "valid_until": b.valid_until, "unscheduled": b.unscheduled})
     return sorted(out, key=lambda x: x["valid_until"])

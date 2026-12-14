@@ -30,13 +30,23 @@ def _name(col, alias):
 ROOT_MASK = "—"
 
 
-def _checks(conn, lesson_id):
-    out = {}
-    for r in conn.execute(f"SELECT a.party, a.checked_at, {_name('display_name', 'u')} AS display_name FROM attendance a "
-                          "JOIN users u ON u.id = a.checked_by WHERE a.lesson_id = ? AND a.revoked_at IS NULL",
-                          (lesson_id,)):
-        out[r["party"]] = (r["checked_at"][11:16], r["display_name"])
+def _checks_for(conn, lesson_ids):
+    """多堂課的簽到 {lesson_id: {party: (時間, 簽到人)}}，一次查完（v1.1.4，原本每堂課查一次）。"""
+    out = defaultdict(dict)
+    ids = list(lesson_ids)
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        for r in conn.execute(f"SELECT a.lesson_id, a.party, a.checked_at, {_name('display_name', 'u')} AS display_name "
+                              "FROM attendance a JOIN users u ON u.id = a.checked_by "
+                              f"WHERE a.lesson_id IN ({','.join('?' * len(part))}) AND a.revoked_at IS NULL", part):
+            out[r["lesson_id"]][r["party"]] = (r["checked_at"][11:16], r["display_name"])
     return out
+
+
+def _course_labels(conn):
+    """課程名稱對照表 {course_type_id: 名稱}。"""
+    return {r[0]: f"{r[1]}{'一二三'[r[2] - 1]}級" for r in conn.execute(
+        "SELECT c.id, i.name, c.level FROM course_types c JOIN instruments i ON i.id = c.instrument_id")}
 
 
 def monthly_report(conn, year, month, teacher_id=None, student_id=None, generated_by=None, now=None,
@@ -52,11 +62,13 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
     details = []
     teacher_stats = defaultdict(lambda: {"completed": 0, "student_absent": 0, "leave": 0})
     student_ids = set()
+    checks = _checks_for(conn, [r["id"] for r in rows])
+    labels = _course_labels(conn)
     for r in rows:
-        c = _checks(conn, r["id"])
+        c = checks.get(r["id"], {})
         details.append({
             "date": r["lesson_date"], "time": f"{r['start_time']}–{slot_end(r['start_time'])}",
-            "student": r["student"], "teacher": r["teacher"], "course": course_label(conn, r["course_type_id"]),
+            "student": r["student"], "teacher": r["teacher"], "course": labels.get(r["course_type_id"], ""),
             "room": r["room"],
             "student_check": c.get("student"), "teacher_check": c.get("teacher"),
             "status": STATUS_LABELS[r["status"]], "status_code": r["status"], "note": r["status_note"] or "",
@@ -78,27 +90,28 @@ def monthly_report(conn, year, month, teacher_id=None, student_id=None, generate
     if student_scope == "all" and not teacher_id and not student_id:
         student_ids |= {r[0] for r in conn.execute("SELECT id FROM students WHERE archived_at IS NULL")}
     on_leave = {r[0] for r in conn.execute("SELECT id FROM students WHERE on_leave_at IS NOT NULL")}
-    for sid in sorted(student_ids, key=lambda i: conn.execute("SELECT name FROM students WHERE id = ?",
-                                                                (i,)).fetchone()[0]):
+    names = {r[0]: r[1] for r in conn.execute("SELECT id, name FROM students")}
+    summaries = payments.student_summaries(conn, as_of, student_ids | {r["student_id"] for r in rows})
+    by_student = defaultdict(list)
+    for d, r in zip(details, rows):
+        by_student[r["student_id"]].append(d["status_code"])
+    for sid in sorted(student_ids, key=lambda i: names[i]):
         if sid in on_leave:
             continue
-        name = conn.execute("SELECT name FROM students WHERE id = ?", (sid,)).fetchone()[0]
-        month_rows = [d for d, r in zip(details, rows) if r["student_id"] == sid]
-        s = payments.student_summary(conn, sid, as_of)
+        codes = by_student.get(sid, [])
+        s = summaries[sid]
         remaining_of[sid] = s["remaining"]
         student_stats.append({
-            "student": name,
-            "completed": sum(d["status_code"] == "completed" for d in month_rows),
-            "absent": sum(d["status_code"] == "absent" for d in month_rows),
-            "leave": sum(d["status_code"] == "leave" for d in month_rows),
+            "student": names[sid],
+            "completed": codes.count("completed"),
+            "absent": codes.count("absent"),
+            "leave": codes.count("leave"),
             "remaining": s["remaining"], "forfeited": s["forfeited"],
             "next_expiry": s["next_expiry"].isoformat() if s["next_expiry"] else "",
         })
 
     for d, r in zip(details, rows):
-        if r["student_id"] not in remaining_of:
-            remaining_of[r["student_id"]] = payments.student_summary(conn, r["student_id"], as_of)["remaining"]
-        d["remaining"] = remaining_of[r["student_id"]]    # 該學生剩餘堂數（截至 as_of）
+        d["remaining"] = summaries[r["student_id"]]["remaining"]    # 該學生剩餘堂數（截至 as_of）
 
     from ..services.rentals import ATTENDED_LABELS, rentals_between
     rental_rows = [] if (teacher_id or student_id) else rentals_between(conn, start, end, include_cancelled=True)
@@ -177,13 +190,14 @@ def teacher_week(conn, teacher_id, any_day, today=None):
     days = [monday + timedelta(days=i) for i in range(7)]
     grid = {day.isoformat(): {} for day in days}
     today = today or clock.now().date()
-    remaining = {}
-    for r in lessons_between(conn, days[0], days[-1], teacher_id=teacher_id):
-        if r["student_id"] not in remaining:
-            remaining[r["student_id"]] = payments.student_summary(conn, r["student_id"], today)["remaining"]
+    rows = lessons_between(conn, days[0], days[-1], teacher_id=teacher_id)
+    summaries = payments.student_summaries(conn, today, {r["student_id"] for r in rows})
+    labels = _course_labels(conn)
+    for r in rows:
         grid[r["lesson_date"]][r["start_time"]] = {
-            "student": r["student"], "course": course_label(conn, r["course_type_id"]),
-            "room": r["room"], "status": STATUS_LABELS[r["status"]], "remaining": remaining[r["student_id"]]}
+            "student": r["student"], "course": labels.get(r["course_type_id"], ""),
+            "room": r["room"], "status": STATUS_LABELS[r["status"]],
+            "remaining": summaries[r["student_id"]]["remaining"]}
     teacher = conn.execute("SELECT name FROM teachers WHERE id = ?", (teacher_id,)).fetchone()[0]
     return {"teacher": teacher, "days": [x.isoformat() for x in days], "slots": slots(conn), "grid": grid,
             "as_of": today.isoformat(), "store": _store(conn)}

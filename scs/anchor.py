@@ -86,12 +86,20 @@ def saved(conn):
     return _read(name) if name else None
 
 
+_last_saved = {}          # v1.1.4：這次執行已經寫過的錨點內容；沒變就不再寫（Windows 上每次寫都是登錄檔＋DPAPI）
+
+
 def save(conn):
     name = _db_name(conn)
     if name:
         cur = current(conn)
+        key = (cur["count"], cur["hash"])
+        name_key = (name, STORE_FILE)
+        if _last_saved.get(name_key) == key and _read(name) is not None:
+            return
         cur["at"] = clock.ts(clock.now())
         _write(name, cur)
+        _last_saved[name_key] = key
 
 
 def problems(conn):
