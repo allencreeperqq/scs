@@ -5,10 +5,11 @@
 """
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout,
+                               QWidget)
 
 from scs.services import prefs as P
 from ui import alerts
@@ -102,6 +103,25 @@ class SettingsPage(QWidget):
         self.add(f, "theme", "主題", combo([("淺色", "light"), ("午夜模式（深色）", "dark")], p["theme"]))
         self.add(f, "font_size", "字體大小", spin(*P.RANGES["font_size"], p["font_size"], " px"))
         self.add(f, "nav_width", "左側選單寬度", spin(*P.RANGES["nav_width"], p["nav_width"], " px"))
+        sl = QSlider(Qt.Horizontal)
+        sl.setRange(*P.RANGES["side_transparency"])
+        sl.setValue(p["side_transparency"])
+        sl.setSingleStep(5)
+        sl.setPageStep(10)
+        self.side_value = QLabel(f"{p['side_transparency']} %")
+        self.side_value.setMinimumWidth(48)
+        sl.valueChanged.connect(self.preview_side)
+        box = QHBoxLayout()
+        box.addWidget(sl, 1)
+        box.addWidget(self.side_value)
+        sl.setEnabled(self.editable)
+        f.addRow("左側選單透明度", box)
+        self.fields["side_transparency"] = sl
+        tip = QLabel("拖動滑桿可以馬上看到效果，按「儲存並套用」才會保存。Windows 10／11 會透出後面的桌面與視窗"
+                     "（模糊處理）；0 % ＝不透明。遠端桌面或較舊的顯示卡可能沒有模糊效果，這時選單維持不透明。")
+        tip.setObjectName("muted")
+        tip.setWordWrap(True)
+        f.addRow(tip)
 
         f = self.group("日曆")
         self.add(f, "default_view", "開啟時的檢視",
@@ -167,7 +187,7 @@ class SettingsPage(QWidget):
     def values(self):
         out = {}
         for k, w in self.fields.items():
-            if isinstance(w, QSpinBox):
+            if isinstance(w, (QSpinBox, QSlider)):
                 out[k] = w.value()
             elif isinstance(w, QComboBox):
                 out[k] = w.currentData()
@@ -178,6 +198,19 @@ class SettingsPage(QWidget):
         for k, (b1, b2) in self.colors.items():
             out["color_" + k] = f"{b1.color},{b2.color}"
         return out
+
+    def preview_side(self, value):
+        self.side_value.setText(f"{value} %")
+        win = self.window()
+        if hasattr(win, "apply_side_style"):
+            win.apply_side_style(value)
+
+    def hideEvent(self, ev):
+        """離開設定頁：沒儲存的透明度預覽恢復成已儲存的值。"""
+        win = self.window()
+        if hasattr(win, "apply_side_style"):
+            win.apply_side_style()
+        super().hideEvent(ev)
 
     def apply(self):
         win = self.window()

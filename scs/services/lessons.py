@@ -259,6 +259,35 @@ def reschedule_lesson(conn, session, lesson_id, lesson_date=None, start_time=Non
         _notify_both(conn, lesson_id, "課堂異動", now)
 
 
+def preview_move(conn, lesson_id, lesson_date, start_time, room_id, teacher_id, keep_room=False):
+    """拖曳調課時的即時預覽（只讀，不寫入）：放在這裡會變成怎樣、能不能放。
+
+    keep_room=False：原教室在新時段不能用時，自動換成第一間可用的教室（和放開後的實際調課一致）。
+    回傳 {"target": {lesson_date, start_time, room_id, teacher_id}, "reasons": [不能放的原因], "note": 補充說明}。
+    """
+    les = conn.execute("SELECT * FROM lessons WHERE id = ?", (lesson_id,)).fetchone()
+    if les is None:
+        return {"target": None, "reasons": ["找不到課堂"], "note": ""}
+    d = clock.parse_date(lesson_date).isoformat()
+    target = {"lesson_date": d, "start_time": start_time, "room_id": room_id, "teacher_id": teacher_id}
+    note = ""
+    if not keep_room:
+        free = available_rooms(conn, les["enrollment_id"], d, start_time, ignore_lesson_id=lesson_id)
+        ids = [r["id"] for r in free]
+        if ids and room_id not in ids:
+            target["room_id"] = ids[0]
+            note = f"原教室那時不能用，自動改到 {free[0]['name']}"
+    reasons = []
+    if les["status"] != "scheduled":
+        reasons.append(f"課堂狀態為「{STATUS_LABELS[les['status']]}」，不能調整")
+    reasons += find_conflicts(conn, les["enrollment_id"], d, start_time, target["room_id"], teacher_id,
+                              ignore_lesson_id=lesson_id)
+    until = payments.valid_until(conn, les["payment_id"])
+    if clock.parse_date(d) > until:
+        reasons.append(f"超過這筆繳費的到期日 {until.isoformat()}")
+    return {"target": target, "reasons": reasons, "note": note}
+
+
 def cancel_lesson(conn, session, lesson_id, reason, now=None):
     now = begin(conn, session, "schedule", now)
     reason = need(reason, "請填寫取消原因")

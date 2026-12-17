@@ -2,6 +2,8 @@
 
 表頭的分隔線可以用滑鼠拖曳調整欄寬、列高，會記在資料庫（每種檢視各自記住）。
 課堂方塊可以用滑鼠拖到別的格子調課：放開後跳出警告，必須輸入調課原因才會生效。
+v1.1.5：拖曳時目標格子即時顯示「會調到哪裡」（綠色＝可以放、紅色＝不能放並寫原因），原本的方塊變淡，
+拖到表格邊緣會自動捲動；不能放的格子放不下去，不用填完原因才發現衝突。
 """
 import json
 import sqlite3
@@ -9,9 +11,10 @@ from calendar import monthrange
 from datetime import date, timedelta
 
 from PySide6.QtCore import QEvent, QMimeData, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QDrag, QFont, QIcon, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QHBoxLayout, QHeaderView,
-                               QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QDrag, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QGraphicsOpacityEffect,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 from scs.db import get_setting, set_setting
 from scs.services import lessons, people, prefs as prefs_svc, rentals as rentals_svc
@@ -139,6 +142,7 @@ class LessonChip(QPushButton):
                         + ("\n（可按住拖曳到其他格子調課）" if self.draggable else ""))
         self.lesson_id = r["id"]
         self._press = None
+        self.on_drag_start = None     # 開始拖曳時呼叫（由日曆頁設定）：原本的方塊變淡
         self.on_drag_done = None      # 拖曳完全結束後呼叫（由日曆頁設定）
 
     def mousePressEvent(self, ev):
@@ -156,9 +160,11 @@ class LessonChip(QPushButton):
             mime = QMimeData()
             mime.setData(LESSON_MIME, str(self.lesson_id).encode())
             drag.setMimeData(mime)
-            drag.setPixmap(self.grab())
+            drag.setPixmap(drag_pixmap(self.grab()))
             drag.setHotSpot(hot)
             done = self.on_drag_done
+            if self.on_drag_start:
+                self.on_drag_start(self)
             drag.exec(Qt.MoveAction)                # 拖曳期間會停在這裡，放開滑鼠才往下走
             if done:
                 done()
@@ -168,6 +174,54 @@ class LessonChip(QPushButton):
     def mouseReleaseEvent(self, ev):
         self._press = None
         super().mouseReleaseEvent(ev)
+
+
+def drag_pixmap(pm):
+    """拖曳中跟著滑鼠的方塊：半透明，看得到底下的格子。"""
+    out = QPixmap(pm.size())
+    out.setDevicePixelRatio(pm.devicePixelRatio())
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setOpacity(0.8)
+    p.drawPixmap(0, 0, pm)
+    p.end()
+    return out
+
+
+class DropPreview(QLabel):
+    """拖曳調課時蓋在目標格子上的預覽：綠色＝放開就調到這裡，紅色＝這裡不能放（寫出原因）。"""
+    STYLES = {
+        True: "background:rgba(52,199,89,0.88);color:white;border:2px dashed white;border-radius:8px;"
+              "padding:3px 6px;font-weight:bold;",
+        False: "background:rgba(255,59,48,0.88);color:white;border:2px dashed white;border-radius:8px;"
+               "padding:3px 6px;font-weight:bold;",
+    }
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.ok = None
+        self.hide()
+
+    MIN_W = 210
+
+    def show_at(self, rect, ok, text, max_h=None):
+        """蓋在目標格子上；格子太窄、太矮時預覽框會長大（文字完整顯示），靠右邊時往左移，不超出表格。"""
+        if ok != self.ok:
+            self.setStyleSheet(self.STYLES[ok])
+            self.ok = ok
+        self.setText(text)
+        area = self.parentWidget().rect()
+        w = min(max(rect.width() - 2, self.MIN_W), area.width())
+        need = self.heightForWidth(w)
+        h = max(need, min(rect.height() - 2, max_h or rect.height()))
+        x = min(rect.x() + 1, area.right() - w)
+        y = min(rect.y() + 1, area.bottom() - h)
+        self.setGeometry(QRect(max(0, x), max(0, y), w, h))
+        self.show()
+        self.raise_()
 
 
 RENTAL_COLORS = {None: ("#f3e8ff", "#5b2a86"), 1: ("#e6dcf5", "#3d1f63"), 0: ("#eeeeee", "#888888")}
@@ -215,6 +269,8 @@ class CalendarPage(QWidget):
         self.mode = self.prefs["default_view"]
         self.drawing = False
         self.pending_drop = None   # 拖曳調課：(課堂編號, 目標)
+        self.drag_chip = None      # 正在拖曳的方塊（變淡）
+        self.preview_cache = {}    # 拖曳中：目標 → 預覽結果（同一格不重複查資料庫）
         self.columns = []          # 日檢視目前的欄（教室或老師）
         self.layout_cache = {}     # 拖曳中先記在記憶體，停止拖曳 0.5 秒後才寫入資料庫
         self.save_timer = QTimer(self)
@@ -298,6 +354,7 @@ class CalendarPage(QWidget):
         hh.sectionDoubleClicked.connect(self.header_double_clicked)
         self.table.viewport().setAcceptDrops(True)          # 拖曳課堂方塊調課
         self.table.viewport().installEventFilter(self)
+        self.drop_preview = DropPreview(self.table.viewport())
         lay.addWidget(self.table)
         self.hint = QLabel()
         self.hint.setObjectName("muted")
@@ -481,6 +538,7 @@ class CalendarPage(QWidget):
         border = self.tcolors.get(r["teacher_id"]) if self.prefs["teacher_border"] else None
         c = LessonChip(r, compact, self.prefs["chip_detail"], max(10, self.prefs["font_size"] - 2), border)
         c.clicked.connect(lambda _=False, lid=r["id"]: self.open_lesson(lid))
+        c.on_drag_start = self.start_drag
         c.on_drag_done = self.finish_drag
         return c
 
@@ -694,39 +752,96 @@ class CalendarPage(QWidget):
             self.changed.emit()
 
     # ----- 拖曳調課 -----
+    EDGE = 36          # 拖到距離邊緣這麼近時自動捲動
+
+    def start_drag(self, chip):
+        self.preview_cache = {}
+        self.drag_chip = chip
+        eff = QGraphicsOpacityEffect(chip)
+        eff.setOpacity(0.3)                       # 原本的位置變淡，像手機拖曳 App 時留下的空位
+        chip.setGraphicsEffect(eff)
+        self.hint.setText("拖到要調去的格子：綠色＝放開就調到那裡，紅色＝那裡不能放")
+        self.hint.setStyleSheet("color:#0a84ff;font-weight:bold;")
+
+    def keep_room(self):
+        return self.mode == "day" and self.day_cols.currentData() == "room"
+
+    def preview(self, lesson_id, target):
+        key = (lesson_id,) + tuple(target[k] for k in ("lesson_date", "start_time", "room_id", "teacher_id"))
+        if key not in self.preview_cache:
+            self.preview_cache[key] = lessons.preview_move(self.conn, lesson_id, target["lesson_date"],
+                                                           target["start_time"], target["room_id"],
+                                                           target["teacher_id"], keep_room=self.keep_room())
+        return self.preview_cache[key]
+
+    def autoscroll(self, pos):
+        vp = self.table.viewport().rect()
+        for bar, v, size in ((self.table.verticalScrollBar(), pos.y(), vp.height()),
+                             (self.table.horizontalScrollBar(), pos.x(), vp.width())):
+            if v < self.EDGE:
+                bar.setValue(bar.value() - max(1, bar.singleStep() * 2))
+            elif v > size - self.EDGE:
+                bar.setValue(bar.value() + max(1, bar.singleStep() * 2))
+
+    def preview_text(self, pv):
+        if pv["reasons"]:
+            return "✕ 不能放這裡\n" + pv["reasons"][0]
+        t = pv["target"]
+        d = date.fromisoformat(t["lesson_date"])
+        room = self.conn.execute("SELECT name FROM rooms WHERE id = ?", (t["room_id"],)).fetchone()
+        teacher = self.conn.execute("SELECT name FROM teachers WHERE id = ?", (t["teacher_id"],)).fetchone()
+        text = (f"→ {d.month}/{d.day}（{WEEKDAYS[d.weekday()]}）{t['start_time']}–{lessons.slot_end(t['start_time'])}\n"
+                f"{room[0] if room else '?'}・{teacher[0] if teacher else '?'}")
+        return text + (f"\n{pv['note']}" if pv["note"] else "")
+
     def eventFilter(self, obj, ev):
         if obj is self.table.viewport() and ev.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop,
                                                            QEvent.DragLeave):
             if ev.type() == QEvent.DragLeave:
-                self.refresh_hint()
+                self.drop_preview.hide()
                 return True
             if not ev.mimeData().hasFormat(LESSON_MIME):
                 return False
             lid = int(bytes(ev.mimeData().data(LESSON_MIME)).decode())
-            idx = self.table.indexAt(ev.position().toPoint())
+            pos = ev.position().toPoint()
+            idx = self.table.indexAt(pos)
             target = self.drop_target(lid, idx.row(), idx.column()) if idx.isValid() else None
+            pv = self.preview(lid, target) if target else None
+            ok = pv is not None and not pv["reasons"]
             if ev.type() == QEvent.Drop:
-                self.refresh_hint()
-                if target:
+                self.drop_preview.hide()
+                if ok:
                     ev.acceptProposedAction()
-                    self.pending_drop = (lid, target)     # 先記下，等拖曳完全結束（finish_drag）才跳視窗
+                    self.pending_drop = (lid, pv["target"])   # 先記下，等拖曳完全結束（finish_drag）才跳視窗
                 else:
                     ev.ignore()
                 return True
-            if target is None:
-                if ev.type() == QEvent.DragEnter:
-                    ev.acceptProposedAction()       # 先接受，之後移動時才收得到 DragMove
-                else:
-                    ev.ignore()
-                self.hint.setText("拖到要調去的格子再放開")
+            self.autoscroll(pos)
+            if ev.type() == QEvent.DragEnter or ok:
+                ev.acceptProposedAction()       # DragEnter 一定要接受，之後移動時才收得到 DragMove
             else:
-                ev.acceptProposedAction()
-                self.hint.setText(f"放開滑鼠 → 調到 {self.describe(target)}（放開後要填調課原因）")
+                ev.ignore()                     # 紅色格子：游標顯示「不能放」
+            if pv is None:
+                self.drop_preview.hide()
+                return True
+            rect = self.table.visualRect(idx)
+            self.drop_preview.show_at(rect, ok, self.preview_text(pv), 72 if self.mode == "month" else None)
+            if ok:
+                self.hint.setText(f"放開滑鼠 → 調到 {self.describe(pv['target'])}（放開後要填調課原因）")
+            else:
+                self.hint.setText("這裡不能放：" + "；".join(pv["reasons"]))
             return True
         return super().eventFilter(obj, ev)
 
     def finish_drag(self):
         """拖曳結束、系統放開滑鼠後才跳出原因視窗；在拖曳途中開視窗或重畫日曆，可能讓程式卡住。"""
+        self.drop_preview.hide()
+        if self.drag_chip is not None:
+            try:
+                self.drag_chip.setGraphicsEffect(None)
+            except RuntimeError:                # 方塊已經被重畫掉
+                pass
+            self.drag_chip = None
         self.refresh_hint()
         if self.pending_drop:
             (lid, target), self.pending_drop = self.pending_drop, None
@@ -783,16 +898,13 @@ class CalendarPage(QWidget):
                   if x["id"] == lesson_id), None)
         if r is None:
             return
-        note = ""
-        # 拖到別的時段時，原教室若被占用就自動換一間可用的教室
-        if not (self.mode == "day" and self.day_cols.currentData() == "room"):
-            free = lessons.available_rooms(self.conn, les["enrollment_id"], target["lesson_date"],
-                                           target["start_time"], ignore_lesson_id=lesson_id)
-            ids = [x["id"] for x in free]
-            if ids and target["room_id"] not in ids:
-                old = r["room"]
-                target = dict(target, room_id=ids[0])
-                note = f"\n※ 原教室 {old} 在那個時段不能用，自動改到 {free[0]['name']}"
+        pv = lessons.preview_move(self.conn, lesson_id, target["lesson_date"], target["start_time"],
+                                  target["room_id"], target["teacher_id"], keep_room=self.keep_room())
+        if pv["reasons"]:
+            alerts.error(self, "；".join(pv["reasons"]), "不能調到這裡")
+            return
+        target = pv["target"]
+        note = f"\n※ {pv['note']}" if pv["note"] else ""
         course = f"{r['instrument']}{'一二三'[r['level'] - 1]}級"
         before = self.describe({"lesson_date": les["lesson_date"], "start_time": les["start_time"],
                                 "room_id": les["room_id"], "teacher_id": les["teacher_id"]})
@@ -815,6 +927,7 @@ class CalendarPage(QWidget):
         self.changed.emit()
 
     def refresh_hint(self):
+        self.hint.setStyleSheet("")
         self.hint.setText(self.HINTS[self.mode])
 
     def open_lesson(self, lesson_id):

@@ -6,7 +6,7 @@
 - completed（已完成）與 absent（缺席未請假）都扣堂；leave、cancelled 不扣
 - 同一學生有多筆繳費時，排課優先使用最早到期的那筆
 - 體驗課（v1.1.0）：1 堂、30 天內有效，每個報名課程只能有一次；除了體驗課，繳費都以「期」計
-- 資料移植（v1.1.0）：導入系統時把舊系統的剩餘堂數與到期日手動輸入；v1.1.4 起任何帳號都可以、要重新輸入密碼，
+- 資料移植（v1.1.0）：導入系統時把舊系統的剩餘堂數與到期日手動輸入；v1.1.4 起任何帳號都可以；v1.1.5 起只要填原因（不必再輸入密碼），
   一定列入月報摘要與月報的「資料移植」表，不算當月收入
 """
 from collections import defaultdict
@@ -103,18 +103,17 @@ def create_trial(conn, session, enrollment_id, amount=0, now=None):
     return cur.lastrowid
 
 
-def create_migration(conn, session, enrollment_id, lessons, valid_until, password, note, amount=0,
+def create_migration(conn, session, enrollment_id, lessons, valid_until, note, amount=0,
                      paid_on=None, now=None):
     """資料移植：把舊系統的「剩餘堂數」與「到期日」直接輸入成一筆繳費（不受一期 4 堂、30 天的限制）。
 
-    任何帳號（v1.1.4 起，原本只有最高管理員）、要重新輸入自己的密碼、一定要寫說明；列入月報摘要與月報的「資料移植」表。
+    任何帳號（v1.1.4 起）、一定要填移植原因（v1.1.5 起不必再輸入密碼）；列入月報摘要與月報的「資料移植」表。
     amount 是這些剩餘堂數對應的金額（用來計算上課消耗的金額），不算當月收入。
     """
-    from ..auth import reauthenticate, require
+    from ..auth import require
     now = begin(conn, session, "payment_create", now)
     require(session, "data_migration")
-    reauthenticate(conn, session, password)
-    note = need(note, "請填寫移植說明（例如：舊系統 2026/11 剩餘堂數）")
+    note = need(note, "請填寫移植原因（例如：舊系統 2026/11 剩餘堂數）")
     if not isinstance(lessons, int) or not 1 <= lessons <= MIGRATION_MAX_LESSONS:
         raise ValidationError(f"剩餘堂數必須是 1 到 {MIGRATION_MAX_LESSONS} 堂")
     if not isinstance(amount, int) or amount < 0:

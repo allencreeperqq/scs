@@ -16,7 +16,7 @@ STAFF_PERMS = frozenset({
     "teacher_create", "teacher_update",
     "payment_create", "extension_request",
     "review_sign", "report_export", "rental", "handover",
-    "data_migration",          # v1.1.4：資料移植開放給所有帳號（仍要重新輸入自己的密碼，每筆都列入月報）
+    "data_migration",          # v1.1.4：資料移植開放給所有帳號（v1.1.5 起只要填原因，每筆都列入月報）
 })
 # 管理員（第二級）：日常營運上需要主管決定的事
 MANAGER_PERMS = frozenset({

@@ -26,6 +26,7 @@ DEFAULTS = {
     "idle_logout_minutes": 0,     # 閒置自動登出（0 = 不自動登出）
     "review_popup": 1,            # 21:00 自動跳出核對視窗
     "theme": "light",             # light 淺色 / dark 午夜模式
+    "side_transparency": 35,      # 左側選單透明度 %（0 = 不透明；Windows 上會透出模糊的桌面）
     "backup_keep": 30,            # 每日自動備份保留幾份
     "backup_extra_dir": "",       # 第二個備份位置（隨身碟、外接硬碟、NAS），空白 = 不使用
     "new_student_notice": "請告知學生：每期 4 堂課須在 30 天（一個月）內上完，請假不會延長期限；"
@@ -55,6 +56,7 @@ RANGES = {
     "month_max_chips": (1, 12),
     "idle_logout_minutes": (0, 240),
     "chip_overlap": (0, 90),
+    "side_transparency": (0, 85),
     "backup_keep": (3, 365),
 }
 

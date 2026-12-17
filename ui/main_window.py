@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListW
 
 from scs import auth, clock, guard
 from scs.services import payments, prefs as prefs_svc, review
+from ui import alerts
 from ui.admin_page import AdminPage
 from ui.calendar_page import CalendarPage
 from ui.crl_fetcher import RevocationFetcher
@@ -95,6 +96,11 @@ class MainWindow(QMainWindow):
         self.review_snoozed_until = None
         self.ended_notified = False
         self.title_suffix = ""
+        from ui import glass
+        self.translucent = glass.supported()       # 必須在視窗建立前設定透明背景（側邊欄毛玻璃）
+        self.glass_ok = False                      # 第一次顯示後才知道背景模糊有沒有開成功
+        if self.translucent:
+            self.setAttribute(Qt.WA_TranslucentBackground)
         self.refresh_title()
         self.resize(1400, 860)
 
@@ -105,9 +111,20 @@ class MainWindow(QMainWindow):
         side = QWidget()
         side.setObjectName("side")
         side.setAttribute(Qt.WA_StyledBackground, True)
+        self.side = side
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(0)
         self.prefs = prefs_svc.get_prefs(conn)
+        import scs
+        from scs import license as lic
+        brand = QLabel(scs.APP_SHORT)
+        brand.setObjectName("brand")
+        sv.addWidget(brand)
+        self.brand_sub = QLabel(lic.store_name(conn) or "Music center")
+        self.brand_sub.setObjectName("brandSub")
+        self.brand_sub.setWordWrap(True)
+        sv.addWidget(self.brand_sub)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(self.prefs["nav_width"])
@@ -121,6 +138,11 @@ class MainWindow(QMainWindow):
         self.who.setObjectName("who")
         self.who.setWordWrap(True)
         sv.addWidget(self.who)
+        shift = QPushButton("⇄  交班（換人登入）")
+        shift.setObjectName("shift")
+        shift.setToolTip("不用關掉程式：下一位同事直接輸入自己的帳號密碼接手")
+        shift.clicked.connect(self.shift_change)
+        sv.addWidget(shift)
         out = QPushButton("登出")
         out.setObjectName("logout")
         out.clicked.connect(self.logout)
@@ -128,6 +150,8 @@ class MainWindow(QMainWindow):
         h.addWidget(side)
 
         right = QWidget()
+        right.setObjectName("mainArea")                 # 右邊工作區自己畫不透明的漸層，只有側邊欄透明
+        right.setAttribute(Qt.WA_StyledBackground, True)
         rv = QVBoxLayout(right)
         rv.setContentsMargins(18, 14, 18, 14)
         rv.setSpacing(10)
@@ -140,6 +164,7 @@ class MainWindow(QMainWindow):
         h.addWidget(right, 1)
         self.setCentralWidget(root)
 
+        self.apply_side_style()
         self.build_pages()
         self.nav.currentRowChanged.connect(self.switch)
         self.nav.setCurrentRow(0)
@@ -174,6 +199,8 @@ class MainWindow(QMainWindow):
         name = lic.store_name(self.conn)
         self.setWindowTitle((f"{name}｜" if name else "") + f"{scs.APP_NAME}（{scs.APP_SHORT}）  v{scs.__version__}"
                             + self.title_suffix)
+        if hasattr(self, "brand_sub"):
+            self.brand_sub.setText(name or "Music center")
 
     def on_license_fetched(self, changed, msg):
         if not changed:
@@ -239,10 +266,32 @@ class MainWindow(QMainWindow):
                 self.nav.setCurrentRow(i)
                 self.pages.page(i).select_tab(tab)
 
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if self.translucent and not self.glass_ok:
+            from ui import glass
+            self.glass_ok = glass.enable(self, self.prefs["theme"] == "dark")
+            self.setProperty("glass", self.glass_ok)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.apply_side_style()
+
+    def apply_side_style(self, transparency=None):
+        """左側選單的透明度（設定頁拖動滑桿時即時預覽，transparency 是預覽值）。"""
+        from ui import glass
+        from ui.style import side_qss
+        t = self.prefs["side_transparency"] if transparency is None else transparency
+        allowed = self.glass_ok or not self.translucent       # 透明背景設了、模糊卻沒開成功：一律不透明
+        self.side.setStyleSheet(side_qss(self.prefs["theme"], glass.side_alpha(t, allowed)))
+
     def apply_settings(self):
         """設定頁儲存後：重新套用字體、顏色、選單寬度並重建各頁。"""
         self.prefs = prefs_svc.get_prefs(self.conn)
         apply_prefs(QApplication.instance(), self.prefs)
+        self.apply_side_style()
+        if self.glass_ok:
+            from ui import glass
+            glass.set_dark_titlebar(self, self.prefs["theme"] == "dark")
         self.nav.setFixedWidth(self.prefs["nav_width"])
         current = self.nav.currentRow()
         self.build_pages()
@@ -436,6 +485,61 @@ class MainWindow(QMainWindow):
             self.nav.setCurrentRow(0)
         self.show()
         self.timer.start(30_000)
+        if changed_user:
+            self.show_my_notes()
+
+    def shift_change(self):
+        """交班（v1.1.5）：程式不用關，下一位同事直接登入接手。取消就繼續用目前的帳號。"""
+        from scs import audit
+        from scs.services import handover
+        from ui.agreement_dialog import ensure_accepted
+        from ui.rescue_dialog import ensure_rescue_code
+        n = handover.open_count(self.conn)
+        hint = (f"目前登入：{self.session.display_name}。請下一位同事輸入自己的帳號密碼；"
+                "按「取消」或關閉這個視窗，會繼續使用目前的帳號。"
+                + (f"\n目前有 {n} 件未完成的交接事項。" if n else ""))
+        d = LoginDialog(self.conn, "交班", hint, parent=self)
+        d.setWindowModality(Qt.WindowModal)
+        d.user.setFocus()
+        if d.exec() != LoginDialog.Accepted or d.session is None:
+            return False
+        old, new = self.session, d.session
+        if new.user_id == old.user_id:
+            return False
+        if not ensure_accepted(self.conn, new.user_id):      # 最高管理員還沒同意新版契約：維持原本的帳號
+            auth.logout(self.conn, new)
+            return False
+        ensure_rescue_code(self.conn, new.user_id, self)
+        auth.logout(self.conn, old)
+        from scs.db import transaction
+        with transaction(self.conn):
+            audit.log(self.conn, new.user_id, "auth.shift", "user", new.user_id,
+                      before={"user_id": old.user_id}, after={"user_id": new.user_id},
+                      summary=f"交班：{old.display_name} → {new.display_name}")
+        self.session = new
+        self.activity.last = datetime.now()
+        self.build_pages()
+        self.nav.setCurrentRow(0)
+        self.update_status()
+        alerts.info(self, f"已交班，現在是 {new.display_name}")
+        self.show_my_notes()
+        return True
+
+    def show_my_notes(self):
+        """換人登入後：有指定給這個人的未完成事項，就提醒並打開交接頁（只看指定給我的）。"""
+        from scs.services import handover
+        mine = handover.open_count(self.conn, self.session.user_id)
+        if not mine:
+            return
+        names = self.page_names()
+        if "交接事項" not in names:
+            return
+        i = names.index("交接事項")
+        self.nav.setCurrentRow(i)
+        page = self.pages.built_page(i)
+        if page is not None and hasattr(page, "mine_box"):
+            page.mine_box.setChecked(True)
+        alerts.info(self, f"有 {mine} 件交接／待辦事項指定由你處理（已打開交接事項）")
 
     def logout(self):
         auth.logout(self.conn, self.session)

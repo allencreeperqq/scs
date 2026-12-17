@@ -112,8 +112,7 @@ class TestPayments(Base):
         with self.assertRaises(ValidationError):                              # 已排課的繳費不能沖銷
             payments.void_payment(self.conn, self.admin, self.pay, "x", ADMIN_PW, now=T0)
         rep = data.monthly_report(self.conn, 2026, 12, now=T0)
-        self.assertTrue(any("沖銷繳費" in e["summary"] for e in rep["summary_events"] if e["by_name"] != "—"
-                            ) or True)    # 最高管理員的操作不列入月報（v0.2 規則）
+        self.assertTrue(any("沖銷繳費" in e["summary"] for e in rep["summary_events"]))   # v1.1.5：最高管理員也列入
 
 
 class TestBackup(Base):

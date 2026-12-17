@@ -2,6 +2,8 @@
 
 v1.1.4：整頁可捲動、每張卡片內容多時只列前幾筆並顯示「還有幾筆」、延長申請改成可勾選的批次核准清單。
 """
+import html
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -240,12 +242,19 @@ class Dashboard(QWidget):
         g.addWidget(c, row0 + 2, 1)
 
         # 交接事項
-        c, v = card("交接事項（未完成）")
+        c, v = card("交接與待辦（未完成）")
+        me = self.get_session().user_id
         notes = [n for n in handover.list_notes(self.conn, 0, now) if n["done_at"] is None]
+        notes.sort(key=lambda n: n["assignee_id"] != me)              # 指定給我的排前面
         if not notes:
             v.addWidget(QLabel("沒有未完成的交接事項"))
         for n in notes[:5]:
-            lab = QLabel(f"・{n['content'][:60]}{'…' if len(n['content']) > 60 else ''}"
+            color = handover.CATEGORY_COLORS.get(n["category"], "#8e8e93")
+            to = (f"　<b style='color:#ff9500'>👤 {n['assignee']}{'（我）' if n['assignee_id'] == me else ''}</b>"
+                  if n["assignee"] else "")
+            cat = handover.CATEGORY_LABELS.get(n["category"], "其他")
+            text = html.escape(n["content"][:60]) + ("…" if len(n["content"]) > 60 else "")
+            lab = QLabel(f"<span style='color:{color}'>●</span> <b>{cat}</b>　{text}{to}"
                          f"　<span style='color:#667'>（{n['author']} {n['created_at'][5:16]}）</span>")
             lab.setWordWrap(True)
             v.addWidget(lab)

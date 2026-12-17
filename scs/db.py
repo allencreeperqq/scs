@@ -2,7 +2,7 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 # (樂器, 教室需具備的設備標籤)
@@ -44,6 +44,8 @@ def init_schema(conn):
             _migrate_v5(conn)
         if row["version"] < 6:
             _migrate_v6(conn)
+        if row["version"] < 7:
+            _migrate_v7(conn)
 
 
 _USERS_V2 = """
@@ -128,6 +130,14 @@ def _migrate_v6(conn):
     with transaction(conn):
         _add_columns(conn, "payments", [("kind", "TEXT NOT NULL DEFAULT 'periods'"), ("note", "TEXT")])
         conn.execute("UPDATE schema_version SET version = 6")
+
+
+def _migrate_v7(conn):
+    """v6 → v7：交接／待辦事項的分類與負責人。"""
+    with transaction(conn):
+        _add_columns(conn, "handover_notes", [("category", "TEXT NOT NULL DEFAULT 'other'"),
+                                              ("assignee_id", "INTEGER REFERENCES users(id)")])
+        conn.execute("UPDATE schema_version SET version = 7")
 
 
 class transaction:

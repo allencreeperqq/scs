@@ -83,7 +83,7 @@ class TestStoreKey(Base):
         lic.activate_license_key(self.conn, self.admin.user_id, k, "新店", now=T0)
         self.assertEqual(lic.store_name(self.conn), "新店")
         summ = [r["summary"] for r in audit.monthly_summary(self.conn, 2026, 12)]
-        self.assertFalse([x for x in summ if "新店" in x])       # 最高管理員的操作不列入月報摘要（稽核紀錄有）
+        self.assertTrue([x for x in summ if "新店" in x])        # v1.1.5：最高管理員的操作也列入月報摘要
         self.assertTrue(self.conn.execute("SELECT 1 FROM audit_logs WHERE action = 'license.key_import' "
                                           "AND summary LIKE '%門市「新店」%'").fetchone())
 
@@ -155,31 +155,26 @@ class TestTrialAndMigration(Base):
         self.assertEqual(o["received"]["amount"], 3200 + 300)
         self.assertFalse([a for a in o["anomalies"] if a["id"] == pid and a["money"]])
 
-    def test_migration_any_role_with_own_password(self):
-        """v1.1.4：資料移植開放給所有帳號（職員也可以），但一定要輸入自己的密碼，而且列入月報。"""
+    def test_migration_any_role_reason_only(self):
+        """v1.1.5：資料移植任何帳號都可以，只要填原因（不必再輸入密碼），一定列入月報。"""
         args = (self.enr, 13, "2027-02-28")
-        with self.assertRaises(AuthError):
-            payments.create_migration(self.conn, self.staff, *args, ADMIN_PW, "舊系統", now=T0)   # 別人的密碼不行
-        sid = payments.create_migration(self.conn, self.staff, self.enr, 2, "2027-02-28", STAFF_PW, "職員移植",
-                                        now=T0)
+        sid = payments.create_migration(self.conn, self.staff, self.enr, 2, "2027-02-28", "職員移植", now=T0)
         self.assertEqual(payments.balance(self.conn, sid, T0.date()).total, 2)
         summ = [e["summary"] for e in audit.monthly_summary(self.conn, 2026, 12)]
         self.assertTrue(any("職員移植" in x for x in summ))
         payments.void_payment(self.conn, self.admin, sid, "測試", ADMIN_PW, now=T0)
-        with self.assertRaises(AuthError):
-            payments.create_migration(self.conn, self.admin, *args, "wrong", "舊系統", now=T0)
-        with self.assertRaisesRegex(ValidationError, "說明"):
-            payments.create_migration(self.conn, self.admin, *args, ADMIN_PW, "  ", now=T0)
+        with self.assertRaisesRegex(ValidationError, "原因"):
+            payments.create_migration(self.conn, self.admin, *args, "  ", now=T0)
         with self.assertRaisesRegex(ValidationError, "已經過了"):
-            payments.create_migration(self.conn, self.admin, self.enr, 3, "2026-11-01", ADMIN_PW, "x", now=T0)
-        pid = payments.create_migration(self.conn, self.admin, *args, ADMIN_PW, "舊系統 11 月剩餘", amount=10400,
+            payments.create_migration(self.conn, self.admin, self.enr, 3, "2026-11-01", "x", now=T0)
+        pid = payments.create_migration(self.conn, self.admin, *args, "舊系統 11 月剩餘", amount=10400,
                                         paid_on="2026-10-15", now=T0)
         b = payments.balance(self.conn, pid, T0.date())
         self.assertEqual((b.total, b.remaining, b.valid_until), (13, 13, date(2027, 2, 28)))
         self.assertEqual(payments.student_summary(self.conn, self.student, T0.date())["remaining"], 4 + 13)
 
     def test_migration_always_in_report_but_not_revenue(self):
-        payments.create_migration(self.conn, self.admin, self.enr, 13, "2027-02-28", ADMIN_PW, "舊系統 11 月剩餘",
+        payments.create_migration(self.conn, self.admin, self.enr, 13, "2027-02-28", "舊系統 11 月剩餘",
                                   amount=10400, paid_on="2026-10-15", now=T0)
         summ = [r["summary"] for r in audit.monthly_summary(self.conn, 2026, 12)]     # 最高管理員的操作也列入
         self.assertTrue(any(x.startswith("【資料移植】王小明") for x in summ))

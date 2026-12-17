@@ -562,7 +562,10 @@ class Simulator:
     def handover(self, d):
         if (d - self.start).days % 3 == 0:
             when = at(d, self.rnd.choice(["14:50", "21:10"]))
-            nid = handover.add_note(self.conn, self.staff_for(when), self.rnd.choice(self.NOTES), now=when)
+            extra = random.Random(d.toordinal())            # 另外的亂數：不影響其他模擬資料
+            cat = extra.choice([k for k, _, _ in handover.CATEGORIES])
+            to = extra.choice([None, self.users["staff1"].user_id])
+            nid = handover.add_note(self.conn, self.staff_for(when), self.rnd.choice(self.NOTES), cat, to, now=when)
             if (self.now.date() - d).days > 4:
                 handover.set_done(self.conn, self.users["staff1"], nid, True, now=when + timedelta(hours=14))
 

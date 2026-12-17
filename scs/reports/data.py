@@ -22,12 +22,10 @@ def _month_range(year, month):
     return date(year, month, 1), date(year, month, monthrange(year, month)[1])
 
 
-# 月報不呈現最高管理員的操作：登記人等欄位顯示為「—」
+# 月報上的登記人、簽到人等：v1.1.5 起最高管理員也照實列出（加註「（最高管理員）」），原本顯示為「—」
 def _name(col, alias):
-    return f"CASE {alias}.role WHEN 'admin' THEN '{ROOT_MASK}' ELSE {alias}.{col} END"
-
-
-ROOT_MASK = "—"
+    assert col == "display_name"
+    return audit.who_sql(alias)
 
 
 def _checks_for(conn, lesson_ids):

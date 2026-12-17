@@ -230,7 +230,9 @@ CREATE TABLE IF NOT EXISTS handover_notes (
     done_at     TEXT,
     done_by     INTEGER REFERENCES users(id),
     deleted_at  TEXT,
-    deleted_by  INTEGER REFERENCES users(id)
+    deleted_by  INTEGER REFERENCES users(id),
+    category    TEXT NOT NULL DEFAULT 'other',      -- v7：分類（handover.CATEGORIES）
+    assignee_id INTEGER REFERENCES users(id)        -- v7：指定由誰處理（NULL = 不指定）
 );
 
 -- 稽核日誌：只增不改，hash chain 防竄改。summary 非 NULL 者列入月度摘要頁

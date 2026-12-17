@@ -71,8 +71,8 @@ class TestRoles(RoleBase):
         attendance.revoke_check(self.conn, self.manager, lid, "student", "誤勾", MGR_PW, now=at)
 
 
-class TestRootHiddenInReport(RoleBase):
-    def test_root_actions_and_names_hidden(self):
+class TestRootShownInReport(RoleBase):
+    def test_root_actions_and_names_listed(self):
         lid = lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-01", "10:30", self.room_a, now=T0)
         at = datetime(2026, 12, 1, 10, 40)
         attendance.check_in(self.conn, self.admin, lid, "student", now=at)      # 最高管理員登記
@@ -83,10 +83,10 @@ class TestRootHiddenInReport(RoleBase):
         rep = data.monthly_report(self.conn, 2026, 12, now=datetime(2026, 12, 2, 9, 0))
         texts = [e["summary"] for e in rep["summary_events"]]
         self.assertIn("職員做的事", texts)
-        self.assertNotIn("最高管理員做的事", texts)
-        self.assertFalse(any(e["by_name"] == "老闆" for e in rep["summary_events"]))
+        self.assertIn("最高管理員做的事", texts)                       # v1.1.5：最高管理員的操作也列入月報
+        self.assertIn("老闆（最高管理員）", [e["by_name"] for e in rep["summary_events"]])
         row = rep["details"][0]
-        self.assertEqual(row["student_check"][1], data.ROOT_MASK)
+        self.assertEqual(row["student_check"][1], "老闆（最高管理員）")
         self.assertEqual(row["teacher_check"][1], "Amy")
         # 最高管理員仍可在稽核紀錄看到自己的操作
         self.assertIn("最高管理員做的事", [e["summary"] for e in audit.monthly_summary(self.conn, 2026, 12, include_root=True)])

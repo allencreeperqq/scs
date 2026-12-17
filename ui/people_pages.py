@@ -223,7 +223,7 @@ class StudentsPage(QWidget):
             pay_row.addWidget(vb)
         if self.get_session().can("data_migration"):
             mb = QPushButton("資料移植（手動輸入剩餘堂數）…")
-            mb.setToolTip("只在導入系統、從舊系統搬資料時使用（任何帳號，需重新輸入自己的密碼，列入月報）")
+            mb.setToolTip("只在導入系統、從舊系統搬資料時使用（任何帳號，填原因即可，列入月報）")
             mb.setStyleSheet("color:#c0392b;")
             mb.clicked.connect(self.migrate)
             pay_row.addWidget(mb)
@@ -413,7 +413,7 @@ class StudentsPage(QWidget):
                 self.refresh()
 
     def migrate(self):
-        """資料移植：手動輸入舊系統的剩餘堂數與到期日（任何帳號；保護：警告＋輸入文字＋密碼，列入月報）。"""
+        """資料移植：手動輸入舊系統的剩餘堂數與到期日（任何帳號；v1.1.5 起一個視窗填完、只要填原因，列入月報）。"""
         from PySide6.QtCore import QDate
         from scs.config import MIGRATION_MAX_LESSONS
         s = self.current()
@@ -421,13 +421,10 @@ class StudentsPage(QWidget):
         if not ens:
             alerts.error(self, "請先為學生報名課程")
             return
-        if not alerts.confirm_important(
-                self, "資料移植", "這個功能只在「導入系統、從舊系統搬資料」時使用",
-                "它會跳過「一期 4 堂、30 天」的規則，直接輸入剩餘堂數與到期日。\n"
-                "・平常的繳費請用「繳費」，不要用這裡\n"
-                "・每一筆移植都會列入月報摘要與月報的「資料移植」表，老闆都看得到\n"
-                "・輸入錯誤只能由管理員以上「沖銷」後重新輸入"):
-            return
+        warn = QLabel("只在「從舊系統搬資料」時使用：會跳過「一期 4 堂、30 天」的規則。平常繳費請用「繳費」。\n"
+                      "每一筆移植都會列入月報；輸入錯誤由管理員以上「沖銷」後重新輸入。")
+        warn.setWordWrap(True)
+        warn.setStyleSheet("color:#b35c00;")
         en = QComboBox()
         for e in ens:
             en.addItem(people.enrollment_label(e), e["id"])
@@ -447,20 +444,18 @@ class StudentsPage(QWidget):
         amount.setPrefix("NT$ ")
         note = line()
         note.setPlaceholderText("例如：舊系統 2026/12 剩餘堂數，紙本卡號 A-123")
-        d = FormDialog("資料移植（手動輸入剩餘堂數）",
-                       [("e", "課程", en), ("n", "剩餘堂數", lessons_n), ("u", "到期日", until),
+        d = FormDialog(f"資料移植：{s['name']}",
+                       [("w", "", warn), ("e", "課程", en), ("n", "剩餘堂數", lessons_n), ("u", "到期日", until),
                         ("p", "原繳費日", paid), ("a", "剩餘堂數對應金額（不算本月收入）", amount),
-                        ("note", "說明 *", note)], self)
+                        ("note", "移植原因 *", note)], self)
+        d.ok_button.setText("移植")
+        d.ok_button.setEnabled(False)
+        note.textChanged.connect(lambda t: d.ok_button.setEnabled(bool(t.strip())))     # 沒填原因不能按
         if d.exec() != QDialog.Accepted:
             return
-        u = until.date().toPython()
-        pw = alerts.confirm_critical(
-            self, "確認資料移植", f"{s['name']}：{en.currentText()} 剩餘 {lessons_n.value()} 堂，到期日 {u.isoformat()}",
-            f"金額 NT$ {amount.value():,}　原繳費日 {paid.date().toPython().isoformat()}\n說明：{d.text('note')}\n"
-            "這筆移植會列入月報。", type_text="資料移植")
-        if pw is not None and alerts.run(self, payments.create_migration, self.conn, self.get_session(),
-                                         en.currentData(), lessons_n.value(), u.isoformat(), pw, d.text("note"),
-                                         amount.value(), paid.date().toPython().isoformat(), success="已移植")[0]:
+        if alerts.run(self, payments.create_migration, self.conn, self.get_session(), en.currentData(),
+                      lessons_n.value(), until.date().toPython().isoformat(), d.text("note"), amount.value(),
+                      paid.date().toPython().isoformat(), success="已移植（已列入月報）")[0]:
             self.refresh()
             self.changed.emit()
 
