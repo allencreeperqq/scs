@@ -11,6 +11,13 @@ MAX_PERIODS = 6
 TRIAL_DAYS = 30                 # 體驗課（1 堂）的使用期限
 MIGRATION_MAX_LESSONS = 200     # 資料移植：一筆最多 200 堂
 
+# 課程英文簡寫（v1.1.6）：顯示成「電吉他2級 EG2」；只有一級的課程直接用簡寫（例如 DAW、HCG）
+COURSE_CODES = {
+    "電吉他": "EG", "電貝斯": "EB", "木吉他": "AG", "鋼琴": "PN", "Keyboard": "KB", "唱歌": "VO",
+    "烏克麗麗": "UK", "爵士鼓": "DR", "DAW": "DAW", "Hand Craft Guitar": "HCG",
+}
+SINGLE_LEVEL_COURSES = ("DAW", "Hand Craft Guitar")     # 不分級的課程（只有一種）
+
 DAILY_REVIEW_TIME = "21:00"
 DEFAULT_EXTENSION_DAYS = 7
 EXTENSION_DAY_CHOICES = (7, 14, 21, 30)   # v1.1.4：申請延長時可選的天數

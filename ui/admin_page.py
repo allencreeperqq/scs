@@ -4,7 +4,7 @@
 """
 from pathlib import Path
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QPushButton,
                                QTabWidget, QVBoxLayout, QWidget)
 
@@ -12,6 +12,26 @@ from scs import audit, auth, guard, license as lic
 from scs.services import admin, lessons, people
 from ui import alerts
 from ui.people_pages import FormDialog, fill, line, table
+
+
+class EquipmentPicker(QWidget):
+    """教室設備：用勾選的（v1.1.6）。以前手動輸入的其他標籤也列出來，保持勾選，不會遺失。"""
+
+    def __init__(self, equipment_tags=""):
+        super().__init__()
+        have = [t for t in people.normalize_tags(equipment_tags).split(",") if t]
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.boxes = {}
+        for t in list(people.EQUIPMENT) + [x for x in have if x not in people.EQUIPMENT]:
+            cb = QCheckBox(people.EQUIPMENT.get(t, t))
+            cb.setChecked(t in have)
+            h.addWidget(cb)
+            self.boxes[t] = cb
+        h.addStretch()
+
+    def value(self):
+        return ",".join(t for t, cb in self.boxes.items() if cb.isChecked())
 
 
 class AdminPage(QWidget):
@@ -119,13 +139,25 @@ class AdminPage(QWidget):
         b = QPushButton("＋ 新增教室")
         b.clicked.connect(self.add_room)
         row.addWidget(b)
+        e = QPushButton("編輯選取的教室…")
+        e.clicked.connect(self.edit_room)
+        row.addWidget(e)
         k = QPushButton("切換選取教室：一般教室 ⇄ 練團室")
         k.clicked.connect(self.toggle_room_kind)
         row.addWidget(k)
+        dl = QPushButton("刪除選取的教室…")
+        dl.clicked.connect(self.delete_room)
+        row.addWidget(dl)
         row.addStretch()
         v.addLayout(row)
-        self.rooms = table(["教室", "類型", "設備標籤"])
+        self.rooms = table(["教室", "類型", "設備"])
+        self.rooms.doubleClicked.connect(lambda _i: self.edit_room())
         v.addWidget(self.rooms)
+        tip = QLabel("鋼琴課只能排進有勾「鋼琴」的教室，爵士鼓課只能排進有勾「鼓組」的教室。"
+                     "雙擊教室可以編輯。刪除的教室之後如果還有已排的課或租借，要先調到別間或取消。")
+        tip.setObjectName("muted")
+        tip.setWordWrap(True)
+        v.addWidget(tip)
         self.load_rooms()
         v.addWidget(QLabel("<b>營業時段</b>（每節 1 小時，從 30 分開始）"))
         row2 = QHBoxLayout()
@@ -149,17 +181,52 @@ class AdminPage(QWidget):
 
     def load_rooms(self):
         self.room_rows = people.list_rooms(self.conn)
-        fill(self.rooms, [[r["name"], people.ROOM_KINDS[r["kind"]], r["equipment_tags"]] for r in self.room_rows])
+        fill(self.rooms, [[r["name"], people.ROOM_KINDS[r["kind"]], people.equipment_text(r["equipment_tags"])] for r in self.room_rows])
 
     def add_room(self):
         kind = QComboBox()
         for key, label in people.ROOM_KINDS.items():
             kind.addItem(label, key)
         d = FormDialog("新增教室", [("n", "名稱", line()), ("k", "類型（練團室可以出租）", kind),
-                                   ("t", "設備標籤（逗號分隔；有鋼琴請填 piano）", line())], self)
+                                   ("t", "設備（可複選）", EquipmentPicker())], self)
         if d.exec() == QDialog.Accepted and alerts.run(self, people.create_room, self.conn, self.get_session(),
-                                                       d.text("n"), d.text("t"), kind=kind.currentData(),
+                                                       d.text("n"), d.w["t"].value(), kind=kind.currentData(),
                                                        success="已新增教室")[0]:
+            self.load_rooms()
+
+    def selected_room(self):
+        i = self.rooms.currentRow()
+        if not 0 <= i < len(self.room_rows):
+            alerts.error(self, "請先在表格中選取一間教室")
+            return None
+        return self.room_rows[i]
+
+    def edit_room(self):
+        r = self.selected_room()
+        if r is None:
+            return
+        kind = QComboBox()
+        for key, label in people.ROOM_KINDS.items():
+            kind.addItem(label, key)
+        kind.setCurrentIndex(max(0, kind.findData(r["kind"])))
+        d = FormDialog(f"編輯教室：{r['name']}", [("n", "名稱", line(r["name"])), ("k", "類型（練團室可以出租）", kind),
+                                              ("t", "設備（可複選）", EquipmentPicker(r["equipment_tags"]))], self)
+        if d.exec() == QDialog.Accepted:
+            ok, changed = alerts.run(self, people.update_room, self.conn, self.get_session(), r["id"], d.text("n"),
+                                     d.w["t"].value(), kind.currentData())
+            if ok:
+                alerts.info(self, "已更新教室" if changed else "沒有變動")
+                self.load_rooms()
+
+    def delete_room(self):
+        r = self.selected_room()
+        if r is None:
+            return
+        reason = alerts.ask_reason(self, "刪除教室", f"確定刪除「{r['name']}」？",
+                                   "過去在這間教室上過的課、租借紀錄都會保留並照常顯示；之後就不能再排進這間教室。\n"
+                                   "以後用同樣的名稱新增教室，會把它重新啟用。")
+        if reason is not None and alerts.run(self, people.delete_room, self.conn, self.get_session(), r["id"],
+                                             reason, success="已刪除教室")[0]:
             self.load_rooms()
 
     def toggle_room_kind(self):

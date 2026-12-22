@@ -35,8 +35,8 @@ class ScheduleDialog(QDialog):
             form.addRow("學生／課程", self.enrollment)
             self.search.textChanged.connect(self.load_enrollments)
         else:
-            form.addRow("學生／課程", QLabel(f"{lesson['student']}｜{lesson['instrument']}"
-                                         f"{'一二三'[lesson['level'] - 1]}級"))
+            form.addRow("學生／課程", QLabel(f"{lesson['student']}｜"
+                                         f"{people.course_name(lesson['instrument'], lesson['level'])}"))
 
         self.date = QDateEdit(calendarPopup=True)
         self.date.setDisplayFormat("yyyy-MM-dd")

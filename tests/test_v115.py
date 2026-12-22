@@ -55,7 +55,7 @@ class TestHandoverCategories(Base):
             try:
                 cols = {r["name"] for r in c.execute("PRAGMA table_info(handover_notes)")}
                 self.assertTrue({"category", "assignee_id"} <= cols)
-                self.assertEqual(c.execute("SELECT version FROM schema_version").fetchone()[0], 7)
+                self.assertEqual(c.execute("SELECT version FROM schema_version").fetchone()[0], db.SCHEMA_VERSION)
             finally:
                 c.close()
 
@@ -76,7 +76,7 @@ class TestPreviewMove(Base):
         pv = lessons.preview_move(self.conn, lid, "2026-12-04", "15:30", self.room_a, self.teacher)
         self.assertEqual(pv["reasons"], [])
         self.assertEqual(pv["target"]["lesson_date"], "2026-12-04")
-        other = people.create_student(self.conn, self.staff, "李小華", None, "", now=T0)
+        other = people.create_student(self.conn, self.staff, "李小華", "2012-05-01", "", now=T0)
         from scs.services import payments
         e2 = people.create_enrollment(self.conn, self.staff, other, self.piano1, self.teacher, now=T0)
         payments.create_payment(self.conn, self.staff, e2, 1, 3200, now=T0)

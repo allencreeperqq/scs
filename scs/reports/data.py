@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from .. import audit, clock
 from ..services import payments
 from ..services.lessons import STATUS_LABELS, lessons_between, slot_end, slots
-from ..services.people import course_label
+from ..services.people import course_label, course_name
 
 
 def _store(conn):
@@ -43,7 +43,7 @@ def _checks_for(conn, lesson_ids):
 
 def _course_labels(conn):
     """課程名稱對照表 {course_type_id: 名稱}。"""
-    return {r[0]: f"{r[1]}{'一二三'[r[2] - 1]}級" for r in conn.execute(
+    return {r[0]: course_name(r[1], r[2]) for r in conn.execute(
         "SELECT c.id, i.name, c.level FROM course_types c JOIN instruments i ON i.id = c.instrument_id")}
 
 

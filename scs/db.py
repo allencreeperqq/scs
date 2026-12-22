@@ -2,7 +2,7 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 # (樂器, 教室需具備的設備標籤)
@@ -14,6 +14,9 @@ DEFAULT_INSTRUMENTS = [
     ("Keyboard", None),
     ("唱歌", None),
     ("烏克麗麗", None),
+    ("爵士鼓", "drum"),                 # v1.1.6：要在有鼓組的教室上（教室設備標籤填 drum）
+    ("DAW", None),                       # v1.1.6：不分級
+    ("Hand Craft Guitar", None),         # v1.1.6：不分級
 ]
 
 
@@ -46,6 +49,8 @@ def init_schema(conn):
             _migrate_v6(conn)
         if row["version"] < 7:
             _migrate_v7(conn)
+        if row["version"] < 8:
+            _migrate_v8(conn)
 
 
 _USERS_V2 = """
@@ -82,9 +87,17 @@ def _migrate_v2(conn):
 
 
 def _seed(conn):
+    _add_instruments(conn)
+
+
+def _add_instruments(conn):
+    """建立預設課程（已經有的不重複建立）。不分級的課程只建 1 級。"""
+    from .config import SINGLE_LEVEL_COURSES
     for name, tag in DEFAULT_INSTRUMENTS:
+        if conn.execute("SELECT 1 FROM instruments WHERE name = ?", (name,)).fetchone():
+            continue
         cur = conn.execute("INSERT INTO instruments(name, required_tag) VALUES (?, ?)", (name, tag))
-        for level in (1, 2, 3):
+        for level in ((1,) if name in SINGLE_LEVEL_COURSES else (1, 2, 3)):
             conn.execute(
                 "INSERT INTO course_types(instrument_id, level) VALUES (?, ?)", (cur.lastrowid, level)
             )
@@ -130,6 +143,15 @@ def _migrate_v6(conn):
     with transaction(conn):
         _add_columns(conn, "payments", [("kind", "TEXT NOT NULL DEFAULT 'periods'"), ("note", "TEXT")])
         conn.execute("UPDATE schema_version SET version = 6")
+
+
+def _migrate_v8(conn):
+    """v7 → v8：新課程（爵士鼓 1～3 級、DAW、Hand Craft Guitar）；學生性別、身分（一般／社團＋社團名稱／社會人士）。"""
+    with transaction(conn):
+        _add_instruments(conn)
+        _add_columns(conn, "students", [("gender", "TEXT"), ("student_type", "TEXT NOT NULL DEFAULT 'general'"),
+                                        ("club_name", "TEXT NOT NULL DEFAULT ''")])
+        conn.execute("UPDATE schema_version SET version = 8")
 
 
 def _migrate_v7(conn):

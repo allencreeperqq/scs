@@ -39,7 +39,7 @@ class TestOnLeave(Base):
 
 class TestReportOptions(Base):
     def test_scope_and_sections(self):
-        other = people.create_student(self.conn, self.staff, "沒排課的", now=T0)
+        other = people.create_student(self.conn, self.staff, "沒排課的", "2012-05-01", now=T0)
         lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-03", "10:30", self.room_a, now=T0)
         only = data.monthly_report(self.conn, 2026, 12, now=T0)
         everyone = data.monthly_report(self.conn, 2026, 12, now=T0, student_scope="all")
@@ -115,7 +115,7 @@ class TestV4Screens(Base):
 
     def test_overlap_stack_and_header(self):
         from ui.calendar_page import CalendarPage, StackCell
-        s2 = people.create_student(self.conn, self.staff, "李小華", now=T0)
+        s2 = people.create_student(self.conn, self.staff, "李小華", "2012-05-01", now=T0)
         e2 = people.create_enrollment(self.conn, self.staff, s2, self.guitar1, self.teacher, now=T0)
         from scs.services import payments
         payments.create_payment(self.conn, self.staff, e2, 1, now=T0)

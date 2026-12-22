@@ -49,7 +49,7 @@ class TestScheduling(Base):
 
     def test_teacher_room_student_conflicts(self):
         lessons.schedule_lesson(self.conn, self.staff, self.enr, D, "14:30", self.room_a, now=T0)
-        s2 = people.create_student(self.conn, self.staff, "李小華", now=T0)
+        s2 = people.create_student(self.conn, self.staff, "李小華", "2012-05-01", now=T0)
         e2 = people.create_enrollment(self.conn, self.staff, s2, self.guitar1, self.teacher, now=T0)
         payments.create_payment(self.conn, self.staff, e2, 1, now=T0)
         with self.assertRaises(ConflictError) as cm:
@@ -205,7 +205,7 @@ class TestDailyReview(Base):
         self.assertTrue(st.read_only_for(self.staff))
         self.assertFalse(st.read_only_for(self.admin))
         with self.assertRaises(ReadOnlyError):
-            people.create_student(self.conn, self.staff, "新生", now=next_day)
+            people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=next_day)
         with self.assertRaises((ReadOnlyError, PermissionDenied)):   # 職員不能隔天補核對
             review.sign_review(self.conn, self.staff, D, STAFF_PW, late_reason="忘了", now=next_day)
         review.mark_absent(self.conn, self.admin, self.lid, now=next_day, reason="沒來")
@@ -213,7 +213,7 @@ class TestDailyReview(Base):
             review.sign_review(self.conn, self.admin, D, ADMIN_PW, now=next_day)
         review.sign_review(self.conn, self.admin, D, ADMIN_PW, late_reason="櫃台提早下班", now=next_day)
         self.assertFalse(guard.status(self.conn, next_day).read_only_for(self.staff))
-        people.create_student(self.conn, self.staff, "新生", now=next_day)
+        people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=next_day)
 
 
 class TestLicense(Base):
@@ -228,19 +228,19 @@ class TestLicense(Base):
         self.assertEqual(lic.check(self.conn, T0).state, lic.OLD)
         self.assertEqual(lic.store_name(self.conn), "")
         with self.assertRaises(ReadOnlyError):
-            people.create_student(self.conn, self.staff, "新生", now=T0)
+            people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=T0)
         self.assertTrue(people.search_students(self.conn, "王"))                     # 仍可讀
         with self.assertRaisesRegex(ValidationError, "舊制"):
             lic.import_license_key(self.conn, self.admin, make_key(self.key), STORE, now=T0)
         lic.import_license_key(self.conn, self.admin, make_store_key(self.key), STORE, now=T0)
         self.assertTrue(lic.check(self.conn, T0).ok)
         self.assertFalse(get_setting(self.conn, "license_blob"))                     # 舊授權檔一併清掉
-        people.create_student(self.conn, self.staff, "新生", now=T0)
+        people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=T0)
 
     def test_missing_license_is_read_only_but_readable(self):
         self.conn.execute("DELETE FROM settings WHERE key = 'license_key'")
         with self.assertRaises(ReadOnlyError):
-            people.create_student(self.conn, self.staff, "新生", now=T0)
+            people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=T0)
         self.assertTrue(people.search_students(self.conn, "王"))   # 仍可讀
 
     def test_tampered_or_foreign_key(self):
@@ -289,7 +289,7 @@ class TestAuthAndAudit(Base):
         auth.login(self.conn, "amy", STAFF_PW, now=T0 + timedelta(minutes=16))
 
     def test_staff_can_archive_student_and_it_appears_in_summary(self):
-        s = people.create_student(self.conn, self.staff, "張同學", now=T0)
+        s = people.create_student(self.conn, self.staff, "張同學", "2012-05-01", now=T0)
         people.archive_student(self.conn, self.staff, s, "搬家", now=T0)
         summ = [(r["summary"], r["by_name"]) for r in audit.monthly_summary(self.conn, 2026, 12)]
         self.assertIn(("刪除學生：張同學（原因：搬家）", "Amy"), summ)

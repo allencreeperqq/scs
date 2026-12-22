@@ -7,7 +7,9 @@ from ..db import transaction
 from ..errors import ValidationError
 from ._base import begin, need, row_or_error
 
-STUDENT_FIELDS = ("name", "birthday", "phone", "contact", "guardian", "note")
+STUDENT_FIELDS = ("name", "birthday", "phone", "contact", "guardian", "note", "gender", "student_type", "club_name")
+GENDERS = {"M": "男", "F": "女", "O": "其他"}
+STUDENT_TYPES = {"general": "一般學生", "club": "社團學生", "adult": "社會人士"}
 TEACHER_FIELDS = ("name", "phone", "contact", "hourly_rate", "note", "color")
 # 老師外框顏色（沒指定時依老師編號輪流使用），彼此差異明顯
 TEACHER_PALETTE = ["#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#42d4f4", "#f032e6", "#9a6324",
@@ -30,10 +32,27 @@ def age(birthday, today=None):
     return t.year - b.year - ((t.month, t.day) < (b.month, b.day))
 
 
+def course_code(instrument, level):
+    """課程英文簡寫：EG2、KB3；不分級的課程直接是簡寫（DAW、HCG）。沒有設定簡寫回傳空字串。"""
+    from ..config import COURSE_CODES, SINGLE_LEVEL_COURSES
+    code = COURSE_CODES.get(instrument, "")
+    if not code or instrument in SINGLE_LEVEL_COURSES:
+        return code
+    return f"{code}{level}"
+
+
+def course_name(instrument, level, with_code=True):
+    """「電吉他2級 EG2」「DAW」「Hand Craft Guitar HCG」。with_code=False 只要中文名稱。"""
+    from ..config import SINGLE_LEVEL_COURSES
+    base = instrument if instrument in SINGLE_LEVEL_COURSES else f"{instrument}{level}級"
+    code = course_code(instrument, level) if with_code else ""
+    return f"{base} {code}" if code and code != base else base
+
+
 def course_label(conn, course_type_id):
     r = conn.execute("SELECT i.name, c.level FROM course_types c JOIN instruments i ON i.id = c.instrument_id "
                      "WHERE c.id = ?", (course_type_id,)).fetchone()
-    return f"{r['name']}{'一二三'[r['level'] - 1]}級" if r else "?"
+    return course_name(r["name"], r["level"]) if r else "?"
 
 
 def list_course_types(conn):
@@ -44,16 +63,68 @@ def list_course_types(conn):
 
 # ---------- 學生 ----------
 
-def create_student(conn, session, name, birthday=None, phone="", contact="", guardian="", note="", now=None):
+def parse_birthday(text, today=None):
+    """把輸入的生日轉成 YYYY-MM-DD：接受 2012-05-01、2012/5/1、2012.5.1、20120501；不是合理的日期回傳 None。"""
+    m = re.fullmatch(r"\s*(\d{4})(?:[-/.](\d{1,2})[-/.](\d{1,2})|(\d{2})(\d{2}))\s*", text or "", re.ASCII)
+    if not m:
+        return None
+    try:
+        d = date(int(m[1]), int(m[2] or m[4]), int(m[3] or m[5]))
+    except ValueError:
+        return None
+    return d.isoformat() if date(1900, 1, 1) <= d <= (today or date.today()) else None
+
+
+def _birthday(birthday, today):
+    """生日必填（v1.1.6），格式 YYYY-MM-DD，不可以是未來的日期。"""
+    if not birthday:
+        raise ValidationError("請填寫學生生日（必填）")
+    try:
+        d = date.fromisoformat(str(birthday))
+    except ValueError:
+        raise ValidationError("生日格式錯誤，應為 YYYY-MM-DD")
+    if d > today:
+        raise ValidationError("生日不可以是未來的日期")
+    return d.isoformat()
+
+
+def _student_kind(gender, student_type, club_name):
+    """性別（可不填）；身分：一般學生／社團學生（要填社團名稱）／社會人士。"""
+    if gender in ("", None):
+        gender = None
+    elif gender not in GENDERS:
+        raise ValidationError("性別只能是男、女或其他")
+    student_type = student_type or "general"
+    if student_type not in STUDENT_TYPES:
+        raise ValidationError("學生身分只能是一般學生、社團學生或社會人士")
+    club_name = (club_name or "").strip()
+    if student_type == "club":
+        club_name = need(club_name, "社團學生請填寫社團名稱")
+    else:
+        club_name = ""
+    return gender, student_type, club_name
+
+
+def student_kind_text(row):
+    """「社團學生（吉他社）」「社會人士」「一般學生」。"""
+    keys = row.keys() if hasattr(row, "keys") else row
+    t = row["student_type"] if "student_type" in keys else "general"
+    label = STUDENT_TYPES.get(t or "general", "一般學生")
+    return f"{label}（{row['club_name']}）" if t == "club" and row["club_name"] else label
+
+
+def create_student(conn, session, name, birthday=None, phone="", contact="", guardian="", note="", now=None,
+                   gender=None, student_type="general", club_name=""):
     now = begin(conn, session, "student_create", now)
     name = need(name, "學生姓名不可空白")
-    if birthday:
-        date.fromisoformat(birthday)
+    birthday = _birthday(birthday, now.date())
+    gender, student_type, club_name = _student_kind(gender, student_type, club_name)
     with transaction(conn):
         cur = conn.execute(
-            "INSERT INTO students(name, birthday, phone, contact, guardian, note, created_at, created_by)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (name, birthday, phone, contact, guardian, note, clock.ts(now), session.user_id))
+            "INSERT INTO students(name, birthday, phone, contact, guardian, note, created_at, created_by,"
+            " gender, student_type, club_name) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (name, birthday, phone, contact, guardian, note, clock.ts(now), session.user_id, gender, student_type,
+             club_name))
         audit.log(conn, session.user_id, "student.create", "student", cur.lastrowid,
                   after={"name": name, "phone": phone}, summary=f"新增學生：{name}", now=now)
     return cur.lastrowid
@@ -68,6 +139,17 @@ def update_student(conn, session, student_id, now=None, **changes):
         changes["name"] = need(changes["name"], "學生姓名不可空白")
     before = row_or_error(conn, "SELECT * FROM students WHERE id = ? AND archived_at IS NULL",
                           (student_id,), "找不到學生")
+    if "birthday" in changes:
+        changes["birthday"] = _birthday(changes["birthday"], now.date())
+    if {"gender", "student_type", "club_name"} & set(changes):
+        merged = {k: changes.get(k, before[k]) for k in ("gender", "student_type", "club_name")}
+        g, t, c = _student_kind(merged["gender"], merged["student_type"], merged["club_name"])
+        for k, v in (("gender", g), ("student_type", t), ("club_name", c)):
+            if k in changes or before[k] != v:
+                changes[k] = v
+    changes = {k: v for k, v in changes.items() if before[k] != v}
+    if not changes:
+        return
     with transaction(conn):
         for k, v in changes.items():
             conn.execute(f"UPDATE students SET {k} = ? WHERE id = ?", (v, student_id))
@@ -106,8 +188,8 @@ def search_students(conn, keyword="", include_archived=False, limit=200, on_leav
     elif on_leave is False:
         sql += " AND on_leave_at IS NULL"
     if keyword:
-        sql += " AND (name LIKE ? OR phone LIKE ?)"
-        params += [f"%{keyword}%", f"%{keyword}"]
+        sql += " AND (name LIKE ? OR phone LIKE ? OR club_name LIKE ?)"       # v1.1.6：也可以用社團名稱找
+        params += [f"%{keyword}%", f"%{keyword}", f"%{keyword}%"]
     sql += " ORDER BY name LIMIT ?"
     return conn.execute(sql, params + [limit]).fetchall()
 
@@ -217,13 +299,42 @@ def list_teachers(conn, include_archived=False):
 ROOM_KINDS = {"lesson": "一般教室", "band": "練團室"}
 
 
+# 教室設備（畫面上用勾選的；資料庫存代碼）
+EQUIPMENT = {"piano": "鋼琴", "drum": "鼓組", "amp": "音箱"}
+
+
+def equipment_text(equipment_tags):
+    """「piano,drum」→「鋼琴、鼓組」；以前手動輸入的其他標籤照原文顯示。"""
+    return "、".join(EQUIPMENT.get(t, t) for t in normalize_tags(equipment_tags).split(",") if t)
+
+
+def normalize_tags(equipment_tags):
+    """設備標籤：逗號（全形、半形都可以）分隔，去空白、轉小寫、去重複。"""
+    out = []
+    for t in re.split(r"[,，、\s]+", equipment_tags or ""):
+        t = t.strip().lower()
+        if t and t not in out:
+            out.append(t)
+    return ",".join(out)
+
+
 def create_room(conn, session, name, equipment_tags="", now=None, kind="lesson"):
     now = begin(conn, session, "room_manage", now)
     name = need(name, "教室名稱不可空白")
+    equipment_tags = normalize_tags(equipment_tags)
     if kind not in ROOM_KINDS:
         raise ValidationError("教室類型只能是一般教室或練團室")
-    if conn.execute("SELECT 1 FROM rooms WHERE name = ?", (name,)).fetchone():
+    old = conn.execute("SELECT * FROM rooms WHERE name = ?", (name,)).fetchone()
+    if old is not None and old["is_active"]:
         raise ValidationError("已經有同名的教室")
+    if old is not None:                     # 之前刪除過的同名教室：重新啟用（過去的課堂紀錄仍連到它）
+        with transaction(conn):
+            conn.execute("UPDATE rooms SET is_active = 1, equipment_tags = ?, kind = ? WHERE id = ?",
+                         (equipment_tags, kind, old["id"]))
+            audit.log(conn, session.user_id, "room.restore", "room", old["id"],
+                      after={"name": name, "equipment_tags": equipment_tags, "kind": kind},
+                      summary=f"重新啟用{ROOM_KINDS[kind]}：{name}", now=now)
+        return old["id"]
     with transaction(conn):
         cur = conn.execute("INSERT INTO rooms(name, equipment_tags, kind) VALUES (?, ?, ?)",
                            (name, equipment_tags, kind))
@@ -245,6 +356,73 @@ def set_room_kind(conn, session, room_id, kind, now=None):
         conn.execute("UPDATE rooms SET kind = ? WHERE id = ?", (kind, room_id))
         audit.log(conn, session.user_id, "room.kind", "room", room_id, before={"kind": room["kind"]},
                   after={"kind": kind}, summary=f"{room['name']} 改為{ROOM_KINDS[kind]}", now=now)
+
+
+def _future_use(conn, room_id, today):
+    """這間教室之後還有幾堂已排的課、幾筆租借。"""
+    lessons_n = conn.execute("SELECT COUNT(*) FROM lessons WHERE room_id = ? AND status = 'scheduled' "
+                             "AND lesson_date >= ?", (room_id, today)).fetchone()[0]
+    rentals_n = conn.execute("SELECT COUNT(*) FROM rentals WHERE room_id = ? AND status = 'booked' "
+                             "AND rental_date >= ?", (room_id, today)).fetchone()[0]
+    return lessons_n, rentals_n
+
+
+def update_room(conn, session, room_id, name=None, equipment_tags=None, kind=None, now=None):
+    """編輯教室（v1.1.6）：名稱、設備標籤、類型。過去的課堂紀錄跟著顯示新名稱。"""
+    now = begin(conn, session, "room_manage", now)
+    room = row_or_error(conn, "SELECT * FROM rooms WHERE id = ? AND is_active = 1", (room_id,), "找不到教室")
+    new = {"name": room["name"] if name is None else need(name, "教室名稱不可空白"),
+           "equipment_tags": room["equipment_tags"] if equipment_tags is None else normalize_tags(equipment_tags),
+           "kind": room["kind"] if kind is None else kind}
+    if new["kind"] not in ROOM_KINDS:
+        raise ValidationError("教室類型只能是一般教室或練團室")
+    if new["name"] != room["name"] and conn.execute("SELECT 1 FROM rooms WHERE name = ? AND id != ?",
+                                                    (new["name"], room_id)).fetchone():
+        raise ValidationError("已經有同名的教室（包含已刪除的教室）")
+    if new["kind"] == "lesson" and room["kind"] == "band" and _future_use(conn, room_id, now.date().isoformat())[1]:
+        raise ValidationError(f"{room['name']} 還有未來的租借，不能改回一般教室")
+    before = {k: room[k] for k in new}
+    diff = {k: v for k, v in new.items() if before[k] != v}
+    if "equipment_tags" in diff:            # 拿掉的設備，之後還有課要用就不能拿掉
+        tags = set(new["equipment_tags"].split(","))
+        used = {r[0]: r[1] for r in conn.execute(
+            "SELECT i.required_tag, COUNT(*) FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "
+            "JOIN course_types c ON c.id = e.course_type_id JOIN instruments i ON i.id = c.instrument_id "
+            "WHERE l.room_id = ? AND l.status = 'scheduled' AND l.lesson_date >= ? AND i.required_tag IS NOT NULL "
+            "GROUP BY i.required_tag", (room_id, now.date().isoformat())) if r[0] not in tags}
+        if used:
+            raise ValidationError("；".join(f"{room['name']} 之後還有 {n} 堂課需要「{EQUIPMENT.get(t, t)}」，不能取消勾選"
+                                            for t, n in used.items()))
+    if not diff:
+        return False
+    with transaction(conn):
+        conn.execute("UPDATE rooms SET name = ?, equipment_tags = ?, kind = ? WHERE id = ?",
+                     (new["name"], new["equipment_tags"], new["kind"], room_id))
+        audit.log(conn, session.user_id, "room.update", "room", room_id, before={k: before[k] for k in diff},
+                  after=diff, summary=f"修改教室：{room['name']}"
+                  + (f" → {new['name']}" if "name" in diff else "")
+                  + (f"（設備：{equipment_text(new['equipment_tags']) or '無'}）" if "equipment_tags" in diff else "")
+                  + (f"（改為{ROOM_KINDS[new['kind']]}）" if "kind" in diff else ""), now=now)
+    return True
+
+
+def delete_room(conn, session, room_id, reason, now=None):
+    """刪除教室（v1.1.6）：停用，不真的刪掉（過去的課堂、租借紀錄都還要顯示教室名稱）。
+    之後還有已排的課或租借時不能刪，要先改到別間教室或取消。"""
+    now = begin(conn, session, "room_manage", now)
+    reason = need(reason, "請填寫刪除原因")
+    room = row_or_error(conn, "SELECT * FROM rooms WHERE id = ? AND is_active = 1", (room_id,), "找不到教室")
+    n_lessons, n_rentals = _future_use(conn, room_id, now.date().isoformat())
+    if n_lessons or n_rentals:
+        parts = ([f"{n_lessons} 堂已排的課"] if n_lessons else []) + ([f"{n_rentals} 筆租借"] if n_rentals else [])
+        raise ValidationError(f"{room['name']} 之後還有{'、'.join(parts)}，請先調到別間教室或取消，再刪除")
+    if conn.execute("SELECT COUNT(*) FROM rooms WHERE is_active = 1 AND kind = 'lesson'").fetchone()[0] <= 1 \
+            and room["kind"] == "lesson":
+        raise ValidationError("至少要保留一間一般教室")
+    with transaction(conn):
+        conn.execute("UPDATE rooms SET is_active = 0 WHERE id = ?", (room_id,))
+        audit.log(conn, session.user_id, "room.delete", "room", room_id, before={"name": room["name"]},
+                  after={"reason": reason}, summary=f"刪除教室：{room['name']}（原因：{reason}）", now=now)
 
 
 def list_rooms(conn, kind=None):
@@ -291,7 +469,7 @@ def list_enrollments(conn, student_id=None, keyword="", exclude_on_leave=False):
 
 
 def enrollment_label(row):
-    return f"{row['student']}｜{row['instrument']}{'一二三'[row['level'] - 1]}級｜{row['teacher']}"
+    return f"{row['student']}｜{course_name(row['instrument'], row['level'])}｜{row['teacher']}"
 
 
 def teachers_for_course(conn, course_type_id):

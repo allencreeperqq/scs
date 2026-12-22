@@ -118,7 +118,7 @@ class LessonChip(QPushButton):
     def __init__(self, r, compact=False, detail="full", font_px=12, border=None):
         st = lesson_state(r)
         marks = ("學✔" if r["student_in"] else "學☐") + ("師✔" if r["teacher_in"] else "師☐")
-        course = f"{r['instrument']}{'一二三'[r['level'] - 1]}"
+        course = people.course_code(r['instrument'], r['level']) or people.course_name(r['instrument'], r['level'])
         trial = "pay_kind" in r.keys() and r["pay_kind"] == "trial"
         name = ("【體驗】" if trial else "") + r["student"]        # v1.1.4：體驗課在日曆上標示，老師一看就知道
         if compact:
@@ -905,7 +905,7 @@ class CalendarPage(QWidget):
             return
         target = pv["target"]
         note = f"\n※ {pv['note']}" if pv["note"] else ""
-        course = f"{r['instrument']}{'一二三'[r['level'] - 1]}級"
+        course = people.course_name(r['instrument'], r['level'])
         before = self.describe({"lesson_date": les["lesson_date"], "start_time": les["start_time"],
                                 "room_id": les["room_id"], "teacher_id": les["teacher_id"]})
         reason = alerts.ask_reason(self, "拖曳調課", f"確定要把 {r['student']}（{course}）調課嗎？",

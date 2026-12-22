@@ -41,7 +41,7 @@ class TestRevocation(Base):
         self.assertEqual(st.state, lic.REVOKED)
         self.assertTrue(st.ended and st.usable and not st.ok)
         self.assertIn("開發者已經停止更新維護該系統", st.message)
-        people.create_student(self.conn, self.staff, "新生", now=T0)        # 全部功能照常
+        people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=T0)        # 全部功能照常
         self.assertFalse(guard.status(self.conn, T0).read_only_for(self.staff))
         self.assertEqual(guard.status(self.conn, T0).reasons(), [])
         summ = [r["summary"] for r in audit.monthly_summary(self.conn, 2026, 12)]

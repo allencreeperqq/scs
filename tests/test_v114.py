@@ -14,10 +14,10 @@ from tests.helpers import ADMIN_PW, STAFF_PW, T0, Base
 
 class TestBatchBalances(Base):
     def test_summaries_match_single_and_include_students_without_payments(self):
-        other = people.create_student(self.conn, self.staff, "李小華", None, "0922333444", now=T0)
+        other = people.create_student(self.conn, self.staff, "李小華", "2012-05-01", "0922333444", now=T0)
         enr2 = people.create_enrollment(self.conn, self.staff, other, self.piano1, self.teacher, now=T0)
         payments.create_payment(self.conn, self.staff, enr2, 2, 6000, now=T0)
-        none = people.create_student(self.conn, self.staff, "沒繳費", None, "", now=T0)
+        none = people.create_student(self.conn, self.staff, "沒繳費", "2012-05-01", "", now=T0)
         today = T0.date()
         many = payments.student_summaries(self.conn, today)
         for sid in (self.student, other, none):
@@ -67,7 +67,7 @@ class TestExtensions(Base):
         self.assertEqual(self.conn.execute("SELECT days FROM payment_extensions WHERE id = ?", (xid,)).fetchone()[0], 21)
 
     def _two_requests(self):
-        other = people.create_student(self.conn, self.staff, "李小華", None, "", now=T0)
+        other = people.create_student(self.conn, self.staff, "李小華", "2012-05-01", "", now=T0)
         enr2 = people.create_enrollment(self.conn, self.staff, other, self.piano1, self.teacher, now=T0)
         pay2 = payments.create_payment(self.conn, self.staff, enr2, 1, 3200, now=T0)
         a = leave.request_extension(self.conn, self.staff, self.pay, "家庭因素", now=T0, days=7)
@@ -211,7 +211,7 @@ class TestUi(Base):
     def test_students_page_limit_message(self):
         from ui import people_pages
         with mock.patch.object(people_pages, "STUDENT_LIST_LIMIT", 1):
-            people.create_student(self.conn, self.staff, "第二位", None, "", now=T0)
+            people.create_student(self.conn, self.staff, "第二位", "2012-05-01", "", now=T0)
             p = people_pages.StudentsPage(self.conn, lambda: self.staff)
             self.assertEqual(len(p.rows), 1)
             self.assertIn("只顯示前 1 人", p.count.text())

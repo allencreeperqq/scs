@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGridLayout, QHB
 
 from scs import clock
 from scs.errors import SCSError
-from scs.services import attendance, leave, lessons, payments, review
+from scs.services import attendance, leave, lessons, payments, people, review
 from ui import alerts
 from ui.notify_dialog import NotifyDialog
 from ui.util import clear_layout
@@ -71,7 +71,7 @@ class LessonDialog(QDialog):
     def build(self):
         self.clear()
         L = self.L = load_lesson(self.conn, self.lesson_id)
-        h = QLabel(f"{L['student']}　{L['instrument']}{'一二三'[L['level'] - 1]}級")
+        h = QLabel(f"{L['student']}　{people.course_name(L['instrument'], L['level'])}")
         h.setObjectName("h1")
         self.lay.addWidget(h)
         self.lay.addWidget(QLabel(f"{L['lesson_date']}　{L['start_time']}–{lessons.slot_end(L['start_time'])}　"

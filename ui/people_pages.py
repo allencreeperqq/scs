@@ -27,6 +27,16 @@ def table(headers):
     return t
 
 
+def fixed_columns(t, samples):
+    """短欄位固定成剛好放得下範例文字的寬度，剩下的空間給其他欄（姓名、課程…）。samples：{欄: 範例文字}"""
+    hh, fm = t.horizontalHeader(), t.fontMetrics()
+    hh.setMinimumSectionSize(30)
+    for col, sample in samples.items():
+        hh.setSectionResizeMode(col, QHeaderView.Fixed)
+        hh.resizeSection(col, max(fm.horizontalAdvance(sample),
+                                  fm.horizontalAdvance(t.horizontalHeaderItem(col).text())) + 16)
+
+
 def fill(t, rows):
     t.setRowCount(len(rows))
     for i, r in enumerate(rows):
@@ -81,7 +91,7 @@ class StudentsPage(QWidget):
         h.setObjectName("h1")
         bar.addWidget(h)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜尋姓名或電話後四碼")
+        self.search.setPlaceholderText("搜尋姓名、電話後四碼或社團名稱")
         # v1.1.4：停止打字 300 毫秒後才查（原本每打一個字、輸入法每選一次字就重查全部學生）
         self.search_timer = QTimer(self)
         self.search_timer.setSingleShot(True)
@@ -104,14 +114,15 @@ class StudentsPage(QWidget):
         lay.addLayout(bar)
 
         split = QSplitter(Qt.Horizontal)
-        self.table = table(["姓名", "狀態", "年齡", "電話", "剩餘堂數", "最近到期日"])
+        self.table = table(["姓名", "狀態", "年齡", "身分", "電話", "剩餘堂數", "最近到期日"])
         self.table.itemSelectionChanged.connect(self.show_detail)
+        fixed_columns(self.table, {1: "狀態", 2: "年齡", 4: "0912-xxx-678", 5: "剩餘堂數", 6: "2027-01-11"})
         split.addWidget(self.table)
         self.detail = QFrame()
         self.detail.setObjectName("card")
         self.dl = QVBoxLayout(self.detail)
         split.addWidget(self.detail)
-        split.setSizes([500, 600])
+        split.setSizes([515, 625])
         lay.addWidget(split)
         self.refresh()
 
@@ -126,7 +137,7 @@ class StudentsPage(QWidget):
         for s in self.rows:
             sm = sums[s["id"]]
             data.append([s["name"], "休" if s["on_leave_at"] else "", people.age(s["birthday"], today) or "",
-                         mask(s["phone"]), sm["remaining"], sm["next_expiry"] or ""])
+                         people.student_kind_text(s), mask(s["phone"]), sm["remaining"], sm["next_expiry"] or ""])
         self.table.setUpdatesEnabled(False)
         fill(self.table, data)
         for i, s in enumerate(self.rows):            # 「休」標籤：灰底橘字
@@ -170,8 +181,9 @@ class StudentsPage(QWidget):
             lv.setWordWrap(True)
             lv.setStyleSheet("color:#d9822b;")
             self.dl.addWidget(lv)
-        info = QLabel(f"生日：{s['birthday'] or '—'}（{people.age(s['birthday'], today) or '—'} 歲）　"
-                      f"電話：{s['phone'] or '—'}\n聯絡方式：{s['contact'] or '—'}　監護人：{s['guardian'] or '—'}\n"
+        info = QLabel(f"生日：{s['birthday'] or '—（請補填）'}（{people.age(s['birthday'], today) or '—'} 歲）　"
+                      f"性別：{people.GENDERS.get(s['gender'], '—')}　身分：{people.student_kind_text(s)}\n"
+                      f"電話：{s['phone'] or '—'}　聯絡方式：{s['contact'] or '—'}　監護人：{s['guardian'] or '—'}\n"
                       f"備註：{s['note'] or '—'}")
         info.setWordWrap(True)
         self.dl.addWidget(info)
@@ -188,6 +200,7 @@ class StudentsPage(QWidget):
         self.dl.addWidget(QLabel("<b>報名課程與繳費</b>"))
         ens = people.list_enrollments(self.conn, student_id=s["id"])
         et = table(["課程", "老師", "繳費日", "期數／種類", "金額", "剩餘", "到期日"])
+        fixed_columns(et, {1: "王小明明", 2: "2027-01-11", 3: "期數／種類", 4: "19,200", 5: "剩餘", 6: "2027-01-11"})
         rows = []
         self.pay_ids = []
         bals = {b.payment_id: b for _, b in payments.balances(self.conn, today, "e.student_id = ?", (s["id"],))}
@@ -199,11 +212,11 @@ class StudentsPage(QWidget):
                 p = pays[pid]
                 b = bals[pid]
                 state = ("已沖銷" if p["voided_at"] else "已到期" if b.expired else b.remaining)
-                rows.append([f"{e['instrument']}{'一二三'[e['level'] - 1]}級", e["teacher"], p["paid_on"],
+                rows.append([people.course_name(e['instrument'], e['level']), e["teacher"], p["paid_on"],
                              payments.describe(p), f"{p['amount']:,}", state, b.valid_until.isoformat()])
                 self.pay_ids.append(pid)
             if not payments.enrollment_payments(self.conn, e["id"]):
-                rows.append([f"{e['instrument']}{'一二三'[e['level'] - 1]}級", e["teacher"], "尚未繳費", "", "", "", ""])
+                rows.append([people.course_name(e['instrument'], e['level']), e["teacher"], "尚未繳費", "", "", "", ""])
                 self.pay_ids.append(None)
         fill(et, rows)
         self.pay_table = et
@@ -239,22 +252,35 @@ class StudentsPage(QWidget):
         self.dl.addLayout(btns)
 
     def _student_form(self, title, s=None):
-        bd = QDateEdit(calendarPopup=True)
-        bd.setDisplayFormat("yyyy-MM-dd")
-        has_bd = QCheckBox("填寫生日")
-        if s and s["birthday"]:
-            from datetime import date
-            d = date.fromisoformat(s["birthday"])
-            from PySide6.QtCore import QDate
-            bd.setDate(QDate(d.year, d.month, d.day))
-            has_bd.setChecked(True)
+        """新增／編輯學生。v1.1.6：生日必填；性別；身分（一般學生／社團學生＋社團名稱／社會人士）。"""
+        today = clock.now().date()
+        # 直接打字最快；一開始是空白，沒填就不能按確定（不預先放日期，免得沒改就存成錯的生日）
+        bd = line(s["birthday"] if s else "")
+        bd.setPlaceholderText("例如 2012-05-01、20120501")
+        bd_hint = QLabel()
+        bd_hint.setMinimumWidth(90)
         box = QWidget()
         hl = QHBoxLayout(box)
         hl.setContentsMargins(0, 0, 0, 0)
-        hl.addWidget(has_bd)
-        hl.addWidget(bd)
-        g = lambda k: s[k] if s else ""
-        fields = [("name", "姓名 *", line(g("name"))), ("birthday", "生日", box),
+        hl.addWidget(bd, 1)
+        hl.addWidget(bd_hint)
+        keys = s.keys() if s is not None else []
+        g = lambda k: s[k] if s and k in keys and s[k] is not None else ""
+        gender = QComboBox()
+        gender.addItem("（不填）", None)
+        for k, v in people.GENDERS.items():
+            gender.addItem(v, k)
+        gender.setCurrentIndex(max(0, gender.findData(g("gender") or None)))
+        kind = QComboBox()
+        for k, v in people.STUDENT_TYPES.items():
+            kind.addItem(v, k)
+        kind.setCurrentIndex(max(0, kind.findData(g("student_type") or "general")))
+        club = line(g("club_name"))
+        club.setPlaceholderText("社團名稱，例如：建中吉他社")
+        club.setEnabled(kind.currentData() == "club")
+        kind.currentIndexChanged.connect(lambda _i: club.setEnabled(kind.currentData() == "club"))
+        fields = [("name", "姓名 *", line(g("name"))), ("birthday", "生日 *", box), ("gender", "性別", gender),
+                  ("kind", "身分", kind), ("club", "社團名稱（社團學生必填）", club),
                   ("phone", "電話", line(g("phone"))), ("contact", "LINE／其他聯絡", line(g("contact"))),
                   ("guardian", "監護人／緊急聯絡", line(g("guardian"))), ("note", "備註", line(g("note")))]
         told = None
@@ -267,14 +293,29 @@ class StudentsPage(QWidget):
             told = QCheckBox("我已告知學生（必勾）")
             fields += [("notice", "提醒", notice), ("told", "", told)]
         d = FormDialog(title, fields, self)
+        d.setMinimumWidth(560)
+        if told is not None:                       # 提醒文字會換行：預留足夠高度，不要被切掉
+            notice.setMinimumHeight(notice.heightForWidth(340))
+
+        def check(*_):
+            b = people.parse_birthday(bd.text(), today)
+            if b:
+                bd_hint.setText(f"{people.age(b, today)} 歲")
+                bd_hint.setStyleSheet("")
+            else:
+                bd_hint.setText("⚠ 必填" if not bd.text().strip() else "⚠ 日期不對")
+                bd_hint.setStyleSheet("color:#b35c00;")
+            d.ok_button.setEnabled(bool(b) and (told is None or told.isChecked()))
+        bd.textChanged.connect(check)
         if told is not None:
-            d.ok_button.setEnabled(False)
-            told.toggled.connect(d.ok_button.setEnabled)
+            told.toggled.connect(check)
+        check()
         if d.exec() != QDialog.Accepted:
             return None
         return {"name": d.text("name"), "phone": d.text("phone"), "contact": d.text("contact"),
                 "guardian": d.text("guardian"), "note": d.text("note"),
-                "birthday": bd.date().toPython().isoformat() if has_bd.isChecked() else None}
+                "birthday": people.parse_birthday(bd.text(), today), "gender": gender.currentData(),
+                "student_type": kind.currentData(), "club_name": club.text().strip()}
 
     def add(self):
         v = self._student_form("新增學生")
@@ -352,7 +393,7 @@ class StudentsPage(QWidget):
         s = self.current()
         course, teacher = QComboBox(), QComboBox()
         for c in people.list_course_types(self.conn):
-            course.addItem(f"{c['instrument']}{'一二三'[c['level'] - 1]}級", c["id"])
+            course.addItem(people.course_name(c['instrument'], c['level']), c["id"])
 
         def load_teachers():
             teacher.clear()
@@ -504,7 +545,8 @@ class TeachersPage(QWidget):
 
     def refresh(self):
         self.rows = people.list_teachers(self.conn)
-        labels = {c["id"]: f"{c['instrument']}{'一二三'[c['level'] - 1]}" for c in people.list_course_types(self.conn)}
+        labels = {c["id"]: people.course_code(c['instrument'], c['level']) or people.course_name(c['instrument'], c['level'])
+                  for c in people.list_course_types(self.conn)}
         teaches = {}
         for tid, cid in self.conn.execute("SELECT teacher_id, course_type_id FROM teacher_courses"):  # 一次查完
             teaches.setdefault(tid, []).append(cid)
@@ -528,7 +570,7 @@ class TeachersPage(QWidget):
         grid = QGridLayout()
         boxes = []
         for i, c in enumerate(people.list_course_types(self.conn)):
-            cb = QCheckBox(f"{c['instrument']}{'一二三'[c['level'] - 1]}級")
+            cb = QCheckBox(people.course_name(c['instrument'], c['level']))
             cb.setChecked(c["id"] in selected)
             boxes.append((cb, c["id"]))
             grid.addWidget(cb, i // 3, i % 3)

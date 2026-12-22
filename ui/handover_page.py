@@ -3,6 +3,8 @@
 v1.1.5：每筆有分類（課程調動、顧客服務、維修工程、店面事務、特殊事件、其他），可以指定由某位同事處理；
 上方可依分類篩選、只看「指定給我」的事項。
 """
+import sqlite3
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
@@ -121,7 +123,10 @@ class HandoverPage(QWidget):
 
     # ----- 清單 -----
     def refresh(self):
-        all_notes = handover.list_notes(self.conn)
+        try:
+            all_notes = handover.list_notes(self.conn)
+        except sqlite3.ProgrammingError:          # 資料庫已關閉（程式結束中），延後的重新整理晚到一步
+            return
         self.build_filters(all_notes)
         clear_layout(self.list_lay)
         s = self.get_session()

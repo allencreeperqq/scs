@@ -22,7 +22,7 @@ class TestReports(Base):
         review.mark_absent(c, s, self.absent, now=t2, reason="沒來")
         review.sign_review(c, s, "2026-12-02", STAFF_PW, now=datetime(2026, 12, 2, 21, 0))
         leave.request_leave(c, s, self.leave, "teacher", "病假", "電話", "感冒", now=datetime(2026, 12, 3, 10))
-        people.create_student(c, s, "新同學", now=datetime(2026, 12, 3, 11))
+        people.create_student(c, s, "新同學", "2012-05-01", now=datetime(2026, 12, 3, 11))
         self.rep = data.monthly_report(c, 2026, 12, generated_by="Amy", now=datetime(2026, 12, 3, 12))
 
     def test_teacher_paid_only_for_completed(self):

@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS students (
     contact      TEXT NOT NULL DEFAULT '',
     guardian     TEXT NOT NULL DEFAULT '',
     note         TEXT NOT NULL DEFAULT '',
+    gender       TEXT,                                -- v8：M 男 / F 女 / O 其他
+    student_type TEXT NOT NULL DEFAULT 'general',     -- v8：general 一般學生 / club 社團學生 / adult 社會人士
+    club_name    TEXT NOT NULL DEFAULT '',            -- v8：社團學生的社團名稱
     created_at   TEXT NOT NULL,
     created_by   INTEGER NOT NULL REFERENCES users(id),
     archived_at  TEXT,
