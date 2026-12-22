@@ -51,14 +51,14 @@ class TestRoles(RoleBase):
         with self.assertRaises(ValidationError):
             auth.set_user_role(self.conn, self.admin, self.admin.user_id, "staff", now=T0)
 
-    def test_manager_creates_room_and_not_read_only_when_review_overdue(self):
+    def test_manager_creates_room_and_nobody_read_only_when_review_overdue(self):
         self.manager_room = __import__("scs.services.people", fromlist=["x"]).create_room(
             self.conn, self.manager, "B 教室", "", now=T0)
         lessons.schedule_lesson(self.conn, self.staff, self.enr, "2026-12-01", "10:30", self.room_a, now=T0)
         later = datetime(2026, 12, 2, 9, 0)
         st = guard.status(self.conn, later)
         self.assertEqual(st.overdue_days, ["2026-12-01"])
-        self.assertTrue(st.read_only_for(self.staff))
+        self.assertFalse(st.read_only_for(self.staff))          # v1.1.7：不再唯讀
         self.assertFalse(st.read_only_for(self.manager))
 
     def test_staff_cannot_revoke_completed_but_manager_can(self):

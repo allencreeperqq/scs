@@ -1,7 +1,7 @@
 """每日 21:00 核對（需求 9）。
 
 - 21:00 起提示當天核對；必須在當天簽核
-- 隔天不能補核對：有未核對日期時，系統對職員唯讀，管理員以上能處理並補簽（記錄為逾期）
+- 當天沒核對：不影響使用（v1.1.7 起不再唯讀），首頁提醒，由管理員以上補簽（記錄為逾期、列入月報）
 """
 from datetime import time
 
@@ -72,7 +72,7 @@ def mark_absent(conn, session, lesson_id, now=None, reason=None):
 def exempt_day(conn, session, day, reason, password, now=None):
     """公休／停電／颱風等：管理員以上把某天標記為「豁免核對」，當天還沒處理的課一併取消（堂數退回），留下紀錄。
 
-    用在「當天根本沒營業、沒辦法核對」的情況，解除隔天的唯讀鎖，不必一堂一堂處理。
+    用在「當天根本沒營業、沒辦法核對」的情況，不必一堂一堂處理。
     """
     from .lessons import _notify_both
     now = now or clock.now()
@@ -129,5 +129,5 @@ def sign_review(conn, session, day, password, late_reason=None, now=None):
             counts[c] = counts.get(c, 0) + 1
         audit.log(conn, session.user_id, "review.sign", "daily_review", None,
                   after={"date": day.isoformat(), "counts": counts, "late": is_late},
-                  summary=(f"{day.isoformat()} 逾期未核對，由管理員補核對並解除唯讀（原因：{late_reason}）"
+                  summary=(f"{day.isoformat()} 逾期未核對，由管理員補核對（原因：{late_reason}）"
                            if is_late else None), now=now)

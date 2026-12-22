@@ -151,7 +151,7 @@ class TestDragReschedule(Base):
         alerts.ask_reason = fake_reason
         notify_dialog.NotifyDialog.exec = lambda self_: 0
         self.reply = "家長要求改時間"
-        from unittest import mock         # 固定「今天」：不然過了 12/3 之後，未核對的日期會讓職員變唯讀
+        from unittest import mock         # 固定「今天」：不然過了 12/3 之後，測試資料的日子就變成過去
         self._clock = mock.patch("scs.clock.now", return_value=datetime(2026, 12, 2, 10, 0))
         self._clock.start()
 

@@ -226,6 +226,12 @@ class Dashboard(QWidget):
             lab.setWordWrap(True)
             lab.setStyleSheet("color:#c0392b;")
             v.addWidget(lab)
+        if st.overdue_days:                    # 只提醒，不影響使用（v1.1.7 起不再唯讀）
+            shown = "、".join(st.overdue_days[:5]) + (f" 等 {len(st.overdue_days)} 天" if len(st.overdue_days) > 5 else "")
+            lab = QLabel(f"⚠ 還沒完成每日核對：{shown}" + ("" if s.can("unlock") else "（請管理員補核對）"))
+            lab.setWordWrap(True)
+            lab.setStyleSheet("color:#d9822b;")
+            v.addWidget(lab)
         if st.overdue_days and s.can("unlock"):
             for d in st.overdue_days[:5]:
                 row = QHBoxLayout()

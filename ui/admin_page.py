@@ -71,7 +71,7 @@ class AdminPage(QWidget):
         self.users = table(["帳號", "名稱", "角色", "狀態", "建立時間"])
         v.addWidget(self.users)
         note = QLabel("角色：最高管理員（只有一個）＞ 管理員 ＞ 職員。\n"
-                      "管理員可以：核准延長、補核對並解除唯讀、撤銷已完成課堂、刪除老師、管理教室與時段、調整設定。\n"
+                      "管理員可以：核准延長、補核對、撤銷已完成課堂、刪除老師、管理教室與時段、調整設定。\n"
                       "只有最高管理員可以：管理帳號、匯入授權、查看稽核紀錄。最高管理員自己的操作不會出現在月報。")
         note.setObjectName("muted")
         note.setWordWrap(True)

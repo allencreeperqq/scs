@@ -198,22 +198,20 @@ class TestDailyReview(Base):
         review.sign_review(self.conn, self.staff, D, STAFF_PW, now=t)
         self.assertFalse(review.is_review_due(self.conn, t))
 
-    def test_missed_review_makes_system_read_only_until_admin(self):
+    def test_missed_review_only_reminds(self):
         next_day = datetime(2026, 12, 2, 9, 30)
         st = guard.status(self.conn, next_day)
         self.assertEqual(st.overdue_days, [D])
-        self.assertTrue(st.read_only_for(self.staff))
-        self.assertFalse(st.read_only_for(self.admin))
-        with self.assertRaises(ReadOnlyError):
-            people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=next_day)
-        with self.assertRaises((ReadOnlyError, PermissionDenied)):   # 職員不能隔天補核對
+        self.assertFalse(st.read_only_for(self.staff))             # v1.1.7：不再唯讀
+        self.assertEqual(st.reasons(), [])
+        people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=next_day)
+        with self.assertRaises(PermissionDenied):   # 職員不能隔天補核對
             review.sign_review(self.conn, self.staff, D, STAFF_PW, late_reason="忘了", now=next_day)
         review.mark_absent(self.conn, self.admin, self.lid, now=next_day, reason="沒來")
         with self.assertRaises(ValidationError):   # 必須填原因
             review.sign_review(self.conn, self.admin, D, ADMIN_PW, now=next_day)
         review.sign_review(self.conn, self.admin, D, ADMIN_PW, late_reason="櫃台提早下班", now=next_day)
-        self.assertFalse(guard.status(self.conn, next_day).read_only_for(self.staff))
-        people.create_student(self.conn, self.staff, "新生", "2012-05-01", now=next_day)
+        self.assertEqual(guard.status(self.conn, next_day).overdue_days, [])
 
 
 class TestLicense(Base):
