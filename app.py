@@ -131,6 +131,11 @@ def main():
         RescueCodeDialog(setup.rescue_code).exec()          # 建立最高管理員時產生的救援碼（只顯示這一次）
         if not ensure_accepted(conn, setup.user_id):       # 再同意授權使用契約
             return 0
+        from scs import release_notes
+        release_notes.mark_seen(conn, scs.__version__)      # 第一次安裝：不需要看更新說明
+    elif not args.simulate:
+        from ui.whats_new import show_if_updated
+        show_if_updated(conn)                               # 更新後第一次開啟：登入前顯示這次更新了什麼
     login = LoginDialog(conn, "模擬資料" if args.simulate else "登入", SIM_HINT if args.simulate else None)
     if login.exec() != LoginDialog.Accepted:
         return 0

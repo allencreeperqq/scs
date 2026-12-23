@@ -285,6 +285,19 @@ def store_overview(conn, year, month, now=None):
                   for p in sorted(pays.values(), key=lambda x: x["id"])
                   if p["kind"] == "migration" and s <= p["created_at"][:10] <= e]
 
+    # 退款（v1.1.8）：列在核准的那個月，原本收款月份的數字不變
+    refunds = [{"requested_at": r["requested_at"][:16], "decided_at": (r["decided_at"] or "")[:16],
+                "student": pays[r["payment_id"]]["student"], "course": label(pays[r["payment_id"]]["course_type_id"]),
+                "paid_on": pays[r["payment_id"]]["paid_on"], "paid": pays[r["payment_id"]]["amount"],
+                "amount": r["amount"], "reason": r["reason"], "status": r["status"],
+                "requested_by": r["requested_name"], "decided_by": r["decided_name"] or ""}
+               for r in conn.execute(
+                   f"SELECT x.*, {_name('display_name', 'ru')} AS requested_name, "
+                   f"{_name('display_name', 'du')} AS decided_name FROM refund_requests x "
+                   "JOIN users ru ON ru.id = x.requested_by LEFT JOIN users du ON du.id = x.decided_by "
+                   "WHERE COALESCE(x.decided_at, x.requested_at) BETWEEN ? AND ? ORDER BY x.id", (s, e + " 23:59:59"))]
+    refunded = [r for r in refunds if r["status"] == "approved"]
+
     # 到期作廢、預收款餘額（尚未上課的已收款）
     consumed = dict(conn.execute(
         f"SELECT payment_id, COUNT(*) FROM lessons WHERE status IN ({','.join('?' * len(CONSUMING))}) "
@@ -295,6 +308,8 @@ def store_overview(conn, year, month, now=None):
     prepaid = {"lessons": 0, "value": 0.0, "payments": 0}
     for pid, p in pays.items():
         if p["voided_at"] or p["paid_on"] > as_of.isoformat():
+            continue
+        if p["refunded_at"] and p["refunded_at"][:10] <= as_of.isoformat():      # 已退款：不再是預收款，也不算作廢
             continue
         until = date.fromisoformat(p["base_valid_until"]) + timedelta(days=ext.get(pid, 0))
         left = max(0, p["lessons_total"] - consumed.get(pid, 0))
@@ -383,6 +398,8 @@ def store_overview(conn, year, month, now=None):
         "by_periods": {k: by_periods[k] for k in sorted(by_periods)},
         "trials": trials,
         "migrations": migrations,
+        "refunds": refunds,
+        "refunded": {"count": len(refunded), "amount": sum(r["amount"] for r in refunded)},
         "voided": {"count": len(voided), "amount": sum(p["amount"] for p in voided)},
         "forfeited": {"lessons": forfeited["lessons"], "value": round(forfeited["value"])},
         "prepaid": {"lessons": prepaid["lessons"], "value": round(prepaid["value"]), "payments": prepaid["payments"]},

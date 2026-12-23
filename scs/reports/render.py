@@ -69,6 +69,8 @@ def _sec_overview(rep):
     out.append(_table(["項目", "堂數／筆數", "金額", "說明"], [
         ["本月收款", f"{o['received']['count']} 筆", f"<b>{_money(o['received']['amount'])}</b>",
          "繳費日在本月、未沖銷的繳費"],
+        ["本月退款", f"{o['refunded']['count']} 筆", _money(o["refunded"]["amount"]),
+         f"本月核准的退款；收款減退款 <b>{_money(o['received']['amount'] - o['refunded']['amount'])}</b>"],
         ["本月沖銷", f"{o['voided']['count']} 筆", _money(o["voided"]["amount"]), "輸入錯誤而沖銷的繳費（不計入收款）"],
         ["已完成的課", f"{L['completed']} 堂", _money(sum(v['value'] for v in o['by_teacher'].values())),
          "金額＝每堂依該筆繳費的單堂價（金額 ÷ 堂數）"],
@@ -101,6 +103,13 @@ def _sec_overview(rep):
                           [[_e(m["created_at"][5:]), _e(m["student"]), _e(m["course"]), m["lessons"],
                             _e(m["valid_until"]), _money(m["amount"]) + ("<br/>（已沖銷）" if m["voided"] else ""),
                             _e(m["paid_on"]), _e(m["note"]), _e(m["by"])] for m in mig]))
+    if o["refunds"]:
+        from ..services.enrollments import STATUS_LABELS as RS
+        out.append(f"<h3>退款申請：{len(o['refunds'])} 筆</h3>")
+        out.append(_table(["申請時間", "學生", "課程", "繳費日", "原繳金額", "退款金額", "原因", "狀態", "申請人", "核准／駁回人"],
+                          [[_e(r["requested_at"][5:]), _e(r["student"]), _e(r["course"]), _e(r["paid_on"]),
+                            _money(r["paid"]), f"<b>{_money(r['amount'])}</b>", _e(r["reason"]), RS[r["status"]],
+                            _e(r["requested_by"]), _e(r["decided_by"])] for r in o["refunds"]]))
     def anomaly_table(rows):
         return _table(["繳費日", "登記時間", "學生", "課程", "期數", "金額", "登記人", "原因"],
                       [[_e(a["paid_on"][5:]), _e(a["created_at"][5:]), _e(a["student"]), _e(a["course"]),

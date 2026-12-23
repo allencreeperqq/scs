@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QGridLayout, QHBoxLayo
                                QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from scs import clock, guard
-from scs.services import admin, handover, leave, lessons, rentals, review
+from scs.services import admin, enrollments, handover, leave, lessons, people, rentals, review
 from ui import alerts
 from ui.notify_dialog import NotifyDialog
 from ui.review_dialog import ReviewDialog
@@ -119,6 +119,26 @@ class Dashboard(QWidget):
             g.addWidget(c, row0, 0, 1, 2)
             row0 += 1
 
+        # 退款申請（v1.1.8）：少見又麻煩的狀況，有待核准的才顯示，放在最上面；只有最高管理員能核准
+        pr = enrollments.pending_refunds(self.conn)
+        self.refund_table = None
+        if pr:
+            c, v = card(f"退款申請（{len(pr)} 筆等最高管理員核准）")
+            c.setStyleSheet("QFrame#card { border: 2px solid #d9822b; }")
+            can = s.can("refund_decide")
+            self.refund_table = self.request_table(
+                ["", "學生", "課程", "原繳金額", "退款金額", "原因", "核准後", "申請人", "申請時間"], 5,
+                [(x["id"], (x["student"], people.course_label(self.conn, x["course_type_id"]), f"NT${x['paid_amount']:,}",
+                            f"NT${x['amount']:,}", x["reason"], "刪除報名" if x["close_enrollment"] else "保留報名",
+                            x["requested_by_name"], x["requested_at"][5:16])) for x in pr], can)
+            v.addWidget(self.refund_table)
+            if can:
+                self.decide_buttons(v, self.refund_table, self.decide_refunds)
+            else:
+                v.addWidget(QLabel("（只有最高管理員可以核准，核准前一切照舊）"))
+            g.addWidget(c, row0, 0, 1, 2)
+            row0 += 1
+
         # 今日課堂
         c, v = card(f"今日課堂（{today.isoformat()}）")
         items = review.day_overview(self.conn, today)
@@ -179,19 +199,7 @@ class Dashboard(QWidget):
         else:
             v.addWidget(self.extension_table(pe, s.can("extension_decide")))
             if s.can("extension_decide"):
-                row = QHBoxLayout()
-                for text, fn in (("全選", lambda: self.check_all(True)), ("全不選", lambda: self.check_all(False))):
-                    b = QPushButton(text)
-                    b.clicked.connect(fn)
-                    row.addWidget(b)
-                row.addStretch()
-                for text, ok, kind in (("核准勾選的申請", True, "primary"), ("駁回勾選的申請", False, None)):
-                    b = QPushButton(text)
-                    if kind:
-                        b.setProperty("kind", kind)
-                    b.clicked.connect(lambda _=False, ok=ok: self.decide_checked(ok))
-                    row.addWidget(b)
-                v.addLayout(row)
+                self.decide_buttons(v, self.ext_table, self.decide_checked)
             else:
                 v.addWidget(QLabel("（需由管理員以上核准）"))
         g.addWidget(c, row0 + 2, 0)
@@ -336,49 +344,95 @@ class Dashboard(QWidget):
     EXT_VISIBLE_ROWS = 6
 
     def extension_table(self, pe, can_decide):
-        t = QTableWidget(len(pe), 6)
-        t.setHorizontalHeaderLabels(["", "學生", "延長", "原因", "申請人", "申請時間"])
+        self.ext_table = self.request_table(
+            ["", "學生", "延長", "原因", "申請人", "申請時間"], 3,
+            [(x["id"], (x["student"], f"{x['days']} 天", x["reason"], x["requested_by_name"], x["requested_at"][5:16]))
+             for x in pe], can_decide)
+        return self.ext_table
+
+    def request_table(self, headers, stretch, rows, can_decide):
+        """申請清單（延長、退款共用）：第一欄勾選，點一列就勾選。rows：[(申請 id, (其他欄…))]"""
+        t = QTableWidget(len(rows), len(headers))
+        t.setHorizontalHeaderLabels(headers)
         t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         t.setSelectionMode(QAbstractItemView.NoSelection)
         t.verticalHeader().setVisible(False)
         t.setWordWrap(False)
         hh = t.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.Stretch)
-        for i, x in enumerate(pe):
+        hh.setSectionResizeMode(stretch, QHeaderView.Stretch)
+        for i, (rid, vals) in enumerate(rows):
             ck = QTableWidgetItem()
             if can_decide:
-                ck.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                # 不設 ItemIsUserCheckable：由 toggle_row 統一切換，否則正好點到勾選框會切換兩次（等於沒勾）
+                ck.setFlags(Qt.ItemIsEnabled)
                 ck.setCheckState(Qt.Unchecked)
-            ck.setData(Qt.UserRole, x["id"])
+            ck.setData(Qt.UserRole, rid)
             t.setItem(i, 0, ck)
-            for j, val in enumerate((x["student"], f"{x['days']} 天", x["reason"], x["requested_by_name"],
-                                     x["requested_at"][5:16]), start=1):
+            for j, val in enumerate(vals, start=1):
                 it = QTableWidgetItem(val)
                 it.setToolTip(val)
                 t.setItem(i, j, it)
-        t.cellClicked.connect(lambda r, _c: self.toggle_row(r))
-        rows = min(len(pe), self.EXT_VISIBLE_ROWS)
+        if can_decide:
+            t.cellClicked.connect(lambda r, _c: self.toggle_row(r, t))
+        n = min(len(rows), self.EXT_VISIBLE_ROWS)
         t.resizeRowsToContents()
-        h = t.horizontalHeader().height() + sum(t.rowHeight(i) for i in range(rows)) + 4
+        h = t.horizontalHeader().height() + sum(t.rowHeight(i) for i in range(n)) + 4
         t.setFixedHeight(h)                   # 最多顯示 6 筆，其餘在表格裡捲動，不會把首頁撐開
-        self.ext_table = t
         return t
 
-    def toggle_row(self, r):
-        it = self.ext_table.item(r, 0) if self.ext_table else None
-        if it and it.flags() & Qt.ItemIsUserCheckable:
+    def decide_buttons(self, v, t, decide):
+        row = QHBoxLayout()
+        for text, on in (("全選", True), ("全不選", False)):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _=False, on=on: self.check_all(on, t))
+            row.addWidget(b)
+        row.addStretch()
+        for text, ok, kind in (("核准勾選的申請", True, "primary"), ("駁回勾選的申請", False, None)):
+            b = QPushButton(text)
+            if kind:
+                b.setProperty("kind", kind)
+            b.clicked.connect(lambda _=False, ok=ok: decide(ok))
+            row.addWidget(b)
+        v.addLayout(row)
+
+    def toggle_row(self, r, t=None):
+        t = t or self.ext_table
+        it = t.item(r, 0) if t else None
+        if it:
             it.setCheckState(Qt.Unchecked if it.checkState() == Qt.Checked else Qt.Checked)
 
-    def check_all(self, on):
-        for i in range(self.ext_table.rowCount() if self.ext_table else 0):
-            self.ext_table.item(i, 0).setCheckState(Qt.Checked if on else Qt.Unchecked)
+    def check_all(self, on, t=None):
+        t = t or self.ext_table
+        for i in range(t.rowCount() if t else 0):
+            t.item(i, 0).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    @staticmethod
+    def checked_ids(t):
+        return [t.item(i, 0).data(Qt.UserRole) for i in range(t.rowCount())
+                if t.item(i, 0).checkState() == Qt.Checked] if t else []
 
     def checked_extensions(self):
-        if not self.ext_table:
-            return []
-        return [self.ext_table.item(i, 0).data(Qt.UserRole) for i in range(self.ext_table.rowCount())
-                if self.ext_table.item(i, 0).checkState() == Qt.Checked]
+        return self.checked_ids(self.ext_table)
+
+    def decide_refunds(self, approve):
+        ids = self.checked_ids(self.refund_table)
+        if not ids:
+            alerts.error(self, "請先勾選要處理的申請")
+            return
+        verb = "核准" if approve else "駁回"
+        chosen = [x for x in enrollments.pending_refunds(self.conn) if x["id"] in ids]
+        lines = [f"・{x['student']}　{people.course_label(self.conn, x['course_type_id'])}　NT${x['amount']:,}（{x['reason']}）"
+                 for x in chosen]
+        n = sum(enrollments.future_lessons(self.conn, x["payment_id"]) for x in chosen) if approve else 0
+        after = (f"\n\n合計退款 NT${sum(x['amount'] for x in chosen):,}。核准後剩下的堂數不能再用"
+                 + (f"，並取消 {n} 堂還沒上的課（會列入待通知）" if n else "") + "，核准後不能復原。") if approve else ""
+        pw = alerts.confirm_critical(self, f"{verb}退款", f"確定{verb}勾選的 {len(ids)} 筆退款申請？",
+                                     "\n".join(lines) + after)
+        if pw is not None and alerts.run(self, enrollments.decide_refunds, self.conn, self.get_session(), ids, approve,
+                                         pw, success=f"已{verb} {len(ids)} 筆退款")[0]:
+            self.refresh()
+            self.changed.emit()
 
     def decide_checked(self, approve):
         ids = self.checked_extensions()

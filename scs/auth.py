@@ -14,7 +14,7 @@ STAFF_PERMS = frozenset({
     "view", "schedule", "checkin", "leave", "notify",
     "student_create", "student_update", "student_archive",
     "teacher_create", "teacher_update",
-    "payment_create", "extension_request",
+    "payment_create", "extension_request", "refund_request",
     "review_sign", "report_export", "rental", "handover",
     "data_migration",          # v1.1.4：資料移植開放給所有帳號（v1.1.5 起只要填原因，每筆都列入月報）
 })
@@ -24,8 +24,8 @@ MANAGER_PERMS = frozenset({
     "settings", "display_settings", "unlock", "room_manage", "course_manage", "payment_void",
     "report_password",
 })
-# 只有最高管理員（root）：帳號、授權、稽核紀錄
-ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore"})
+# 只有最高管理員（root）：帳號、授權、稽核紀錄、退款核准（v1.1.8）
+ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore", "refund_decide"})
 ADMIN_ONLY_PERMS = MANAGER_PERMS | ROOT_ONLY_PERMS   # 舊名稱，保留相容
 ROLE_PERMS = {"staff": STAFF_PERMS, "manager": STAFF_PERMS | MANAGER_PERMS,
               "admin": STAFF_PERMS | MANAGER_PERMS | ROOT_ONLY_PERMS}

@@ -114,7 +114,23 @@ CREATE TABLE IF NOT EXISTS payments (
     voided_by        INTEGER REFERENCES users(id),
     void_reason      TEXT,
     kind             TEXT NOT NULL DEFAULT 'periods',  -- periods 一般（以期計）／trial 體驗課 1 堂／migration 資料移植
-    note             TEXT                              -- 資料移植的說明
+    note             TEXT,                             -- 資料移植的說明
+    refunded_at      TEXT                              -- v9：退款核准時間；剩下的堂數不能再用
+);
+
+-- 退款申請（v9）：已繳費的報名要取消時申請，只有最高管理員能核准
+CREATE TABLE IF NOT EXISTS refund_requests (
+    id               INTEGER PRIMARY KEY,
+    payment_id       INTEGER NOT NULL REFERENCES payments(id),
+    amount           INTEGER NOT NULL CHECK (amount >= 0),
+    reason           TEXT NOT NULL,
+    close_enrollment INTEGER NOT NULL DEFAULT 1,       -- 核准後一併刪除報名
+    status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+    requested_by     INTEGER NOT NULL REFERENCES users(id),
+    requested_at     TEXT NOT NULL,
+    decided_by       INTEGER REFERENCES users(id),
+    decided_at       TEXT,
+    decision_note    TEXT
 );
 
 -- 到期日延長（v1.1.0 起任何原因皆可申請，每次 7 天，需管理員以上核准；leave_request_id 為舊資料）

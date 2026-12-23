@@ -6,6 +6,7 @@
 - completed（已完成）與 absent（缺席未請假）都扣堂；leave、cancelled 不扣
 - 同一學生有多筆繳費時，排課優先使用最早到期的那筆
 - 體驗課（v1.1.0）：1 堂、30 天內有效，每個報名課程只能有一次；除了體驗課，繳費都以「期」計
+- 退款（v1.1.8，見 enrollments.py）：最高管理員核准後，這筆繳費只算到已經用掉的堂數，剩下的不能再用
 - 資料移植（v1.1.0）：導入系統時把舊系統的剩餘堂數與到期日手動輸入；v1.1.4 起任何帳號都可以；v1.1.5 起只要填原因（不必再輸入密碼），
   一定列入月報摘要與月報的「資料移植」表，不算當月收入
 """
@@ -157,6 +158,11 @@ def void_payment(conn, session, payment_id, reason, password, now=None):
         raise ValidationError("這筆繳費已經沖銷過了")
     used = conn.execute("SELECT COUNT(*) FROM lessons WHERE payment_id = ? AND status != 'cancelled'",
                         (payment_id,)).fetchone()[0]
+    if p["refunded_at"]:
+        raise ValidationError("這筆繳費已經退款，不能沖銷")
+    if conn.execute("SELECT 1 FROM refund_requests WHERE payment_id = ? AND status = 'pending'",
+                    (payment_id,)).fetchone():
+        raise ValidationError("這筆繳費有退款申請在等待核准，請先由最高管理員處理")
     if used:
         raise ValidationError(f"這筆繳費已經用在 {used} 堂課，請先取消或調整那些課堂再沖銷")
     with transaction(conn):
@@ -210,7 +216,7 @@ def balances(conn, today, where="1=1", params=()):
     """
     today = clock.parse_date(today)
     base = f"FROM payments p JOIN enrollments e ON e.id = p.enrollment_id WHERE {where}"
-    pays = conn.execute(f"SELECT p.id, p.lessons_total, p.base_valid_until, e.student_id {base} "
+    pays = conn.execute(f"SELECT p.id, p.lessons_total, p.base_valid_until, p.refunded_at, e.student_id {base} "
                         "ORDER BY p.paid_on, p.id", params).fetchall()
     if not pays:
         return []
@@ -224,9 +230,10 @@ def balances(conn, today, where="1=1", params=()):
     for p in pays:
         c = counts.get(p["id"], {})
         until = date.fromisoformat(p["base_valid_until"]) + timedelta(days=ext.get(p["id"]) or 0)
+        consumed = sum(c.get(s, 0) for s in CONSUMING)
         out.append((p["student_id"], Balance(
-            payment_id=p["id"], total=p["lessons_total"],
-            consumed=sum(c.get(s, 0) for s in CONSUMING),
+            payment_id=p["id"], total=consumed if p["refunded_at"] else p["lessons_total"],   # 已退款：剩下的不能再用
+            consumed=consumed,
             completed=c.get("completed", 0), absent=c.get("absent", 0),
             scheduled=c.get("scheduled", 0), valid_until=until, expired=today > until)))
     return out

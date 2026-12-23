@@ -2,7 +2,7 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 # (樂器, 教室需具備的設備標籤)
@@ -51,6 +51,8 @@ def init_schema(conn):
             _migrate_v7(conn)
         if row["version"] < 8:
             _migrate_v8(conn)
+        if row["version"] < 9:
+            _migrate_v9(conn)
 
 
 _USERS_V2 = """
@@ -152,6 +154,13 @@ def _migrate_v8(conn):
         _add_columns(conn, "students", [("gender", "TEXT"), ("student_type", "TEXT NOT NULL DEFAULT 'general'"),
                                         ("club_name", "TEXT NOT NULL DEFAULT ''")])
         conn.execute("UPDATE schema_version SET version = 8")
+
+
+def _migrate_v9(conn):
+    """v8 → v9：退款（payments.refunded_at）。退款申請的新表由 schema.sql 建立。"""
+    with transaction(conn):
+        _add_columns(conn, "payments", [("refunded_at", "TEXT")])
+        conn.execute("UPDATE schema_version SET version = 9")
 
 
 def _migrate_v7(conn):

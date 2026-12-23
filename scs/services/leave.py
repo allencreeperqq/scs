@@ -82,6 +82,8 @@ def request_extension(conn, session, payment_id, category, detail="", now=None, 
                      "JOIN students s ON s.id = e.student_id WHERE p.id = ?", (payment_id,), "找不到繳費紀錄")
     if p["voided_at"]:
         raise ValidationError("這筆繳費已經沖銷，不能申請延長")
+    if p["refunded_at"]:
+        raise ValidationError("這筆繳費已經退款，不能申請延長")
     b = payments.balance(conn, payment_id, now.date())
     if b.total - b.consumed <= 0:
         raise ValidationError("這筆繳費的堂數已經用完，不需要延長")

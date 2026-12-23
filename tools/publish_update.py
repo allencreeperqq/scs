@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """開發端：發布線上更新（門市在「設定 → 程式更新」就能下載安裝）。不可交付給門市。
 
-  python tools/publish_update.py --notes "修正某某問題"            # 只產生檔案到 dist/
-  python tools/publish_update.py --notes "修正某某問題" --publish  # 產生後發布到更新儲存庫的 Releases
+  python tools/publish_update.py            # 只產生檔案到 dist/
+  python tools/publish_update.py --publish  # 產生後發布到更新儲存庫的 Releases
+
+更新說明一律用 scs/release_notes.py 這一版的文字（門市看到的都是同一份），沒通過 tools/check_notes.py 就不會發布。
+流程與哪些事情不能公開，見 docs/更新公告規範.md。
 
 會產生：
   dist/SSMC-Update-<版本>.scsupd   程式更新包（開發端簽章）
@@ -22,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from scs import update_feed, updater  # noqa: E402
+from tools.check_notes import approved_text  # noqa: E402
 from tools.license_tool import DEFAULT_HOME, load_key, public_b64, sign  # noqa: E402
 from tools.make_update import runtime_version  # noqa: E402
 
@@ -56,7 +60,6 @@ def fetch_installer(version, out_dir):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--notes", default="", help="更新說明（門市在設定頁會看到）")
     ap.add_argument("--key", default=str(DEFAULT_HOME / "developer_private.key"))
     ap.add_argument("--publish", action="store_true", help="發布到更新儲存庫的 Releases（gh release create）")
     ap.add_argument("--no-installer", action="store_true", help="不附完整安裝檔")
@@ -65,14 +68,15 @@ def main():
     if public_b64(key) != updater.public_key_of_code(ROOT):
         sys.exit("私鑰和程式內建的公鑰不一致，門市不會接受這個更新")
     version = updater.version_of_code(ROOT)
+    notes = approved_text(version)
     out_dir = ROOT / "dist"
     installer = None if a.no_installer or not a.publish else fetch_installer(version, out_dir)
-    pkg, feed, payload = build(key, a.notes, installer, out_dir)
+    pkg, feed, payload = build(key, notes, installer, out_dir)
     print(f"更新包：{pkg}（{payload['package']['size'] // 1024} KB）\n更新資訊：{feed}")
     if not a.publish:
         return
     files = [str(pkg), str(feed)] + ([str(installer)] if installer else [])
-    body = (f"{a.notes}\n\n**已安裝 Student system of Music center（SSMC）或舊名 DreamON Class system**：在「設定 → 程式更新」按「下載並安裝更新」即可。\n"
+    body = (f"{notes}\n\n**已安裝 Student system of Music center（SSMC）或舊名 DreamON Class system**：在「設定 → 程式更新」按「下載並安裝更新」即可。\n"
             f"**第一次安裝**：下載 `SSMC-Setup-{version}.exe` 執行安裝（不需要系統管理員權限）。")
     subprocess.run(["gh", "release", "create", f"v{version}", "--repo", update_feed.UPDATE_REPO,
                     "--title", f"Student system of Music center (SSMC) {version}", "--notes", body, "--latest"] + files, check=True)

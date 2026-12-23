@@ -30,6 +30,8 @@ class _LevelDialog(QDialog):
             d.setWordWrap(True)
             d.setObjectName("detail")          # 顏色由主題決定（淺色／午夜模式）
             lay.addWidget(d)
+            d.ensurePolished()                 # 說明很長會換行時，預留足夠高度，不要被切掉（v1.1.8）
+            d.setMinimumHeight(d.heightForWidth(self.minimumWidth() - 24))
         self.body = lay
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.buttons.button(QDialogButtonBox.Ok).setText("確認")

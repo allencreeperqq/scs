@@ -2,11 +2,12 @@
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QFrame,
-                               QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QPushButton,
+                               QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu,
+                               QPushButton,
                                QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from scs import clock
-from scs.services import payments, people
+from scs.services import enrollments, payments, people
 from ui import alerts
 from ui.notify_dialog import mask
 from ui.util import clear_layout, enter_confirms
@@ -104,6 +105,11 @@ class StudentsPage(QWidget):
             self.status_filter.addItem(text, val)
         self.status_filter.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.status_filter)
+        self.teacher_filter = QComboBox()                    # v1.1.8：直接看某位老師目前的學生
+        self.teacher_filter.setMinimumWidth(130)
+        self.load_teacher_filter()
+        self.teacher_filter.currentIndexChanged.connect(self.refresh)
+        bar.addWidget(self.teacher_filter)
         self.count = QLabel()
         bar.addWidget(self.count)
         bar.addStretch()
@@ -126,10 +132,24 @@ class StudentsPage(QWidget):
         lay.addWidget(split)
         self.refresh()
 
+    def load_teacher_filter(self):
+        """老師選單（含目前學生人數）；重新載入時保留原本選的老師。"""
+        keep = self.teacher_filter.currentData()
+        counts = people.teacher_student_counts(self.conn)
+        self.teacher_filter.blockSignals(True)
+        self.teacher_filter.clear()
+        self.teacher_filter.addItem("全部老師", None)
+        for t in people.list_teachers(self.conn):
+            self.teacher_filter.addItem(f"{t['name']}（{counts.get(t['id'], 0)} 人）", t["id"])
+        self.teacher_filter.setCurrentIndex(max(0, self.teacher_filter.findData(keep)))
+        self.teacher_filter.blockSignals(False)
+
     def refresh(self):
         today = clock.now().date()
+        self.load_teacher_filter()
         rows = people.search_students(self.conn, self.search.text().strip(), limit=STUDENT_LIST_LIMIT + 1,
-                                      on_leave=self.status_filter.currentData())
+                                      on_leave=self.status_filter.currentData(),
+                                      teacher_id=self.teacher_filter.currentData())
         more = len(rows) > STUDENT_LIST_LIMIT
         self.rows = rows[:STUDENT_LIST_LIMIT]
         sums = payments.student_summaries(self.conn, today, [s["id"] for s in self.rows])   # 一次算完
@@ -197,12 +217,14 @@ class StudentsPage(QWidget):
         self.dl.addLayout(g)
         self.dl.addWidget(QLabel(f"最近到期日：{sm['next_expiry'] or '—'}"))
 
-        self.dl.addWidget(QLabel("<b>報名課程與繳費</b>"))
+        self.dl.addWidget(QLabel("<b>報名課程與繳費</b>　<span style='color:#667'>點一下課程可以編輯或刪除</span>"))
         ens = people.list_enrollments(self.conn, student_id=s["id"])
         et = table(["課程", "老師", "繳費日", "期數／種類", "金額", "剩餘", "到期日"])
         fixed_columns(et, {1: "王小明明", 2: "2027-01-11", 3: "期數／種類", 4: "19,200", 5: "剩餘", 6: "2027-01-11"})
         rows = []
         self.pay_ids = []
+        self.row_enrollments = []
+        refunding = {r[0] for r in self.conn.execute("SELECT payment_id FROM refund_requests WHERE status = 'pending'")}
         bals = {b.payment_id: b for _, b in payments.balances(self.conn, today, "e.student_id = ?", (s["id"],))}
         pays = {p["id"]: p for p in self.conn.execute(
             "SELECT p.* FROM payments p JOIN enrollments e ON e.id = p.enrollment_id WHERE e.student_id = ?",
@@ -211,45 +233,116 @@ class StudentsPage(QWidget):
             for pid in payments.enrollment_payments(self.conn, e["id"], include_voided=True):
                 p = pays[pid]
                 b = bals[pid]
-                state = ("已沖銷" if p["voided_at"] else "已到期" if b.expired else b.remaining)
+                state = ("已沖銷" if p["voided_at"] else "已退款" if p["refunded_at"] else
+                         "退款中" if pid in refunding else "已到期" if b.expired else b.remaining)
                 rows.append([people.course_name(e['instrument'], e['level']), e["teacher"], p["paid_on"],
                              payments.describe(p), f"{p['amount']:,}", state, b.valid_until.isoformat()])
                 self.pay_ids.append(pid)
+                self.row_enrollments.append(e)
             if not payments.enrollment_payments(self.conn, e["id"]):
                 rows.append([people.course_name(e['instrument'], e['level']), e["teacher"], "尚未繳費", "", "", "", ""])
                 self.pay_ids.append(None)
+                self.row_enrollments.append(e)
         fill(et, rows)
         self.pay_table = et
+        et.setCursor(Qt.PointingHandCursor)
+        et.cellClicked.connect(self.open_row_menu)
         self.dl.addWidget(et)
 
-        btns = QHBoxLayout()
-        leave_btn = ("復課（取消休）", self.resume, None) if s["on_leave_at"] else ("設為「休」", self.set_on_leave, None)
-        pay_row = QHBoxLayout()
-        xb = QPushButton("申請延長時間（選取的繳費）")
-        xb.setToolTip("學生因特殊原因無法在期限內上完：每次延長 7 天，需管理員以上核准，可重複申請")
-        xb.clicked.connect(self.request_extension)
-        pay_row.addWidget(xb)
-        if self.get_session().can("payment_void"):
-            vb = QPushButton("沖銷選取的繳費")
-            vb.setToolTip("繳費輸入錯誤時使用（管理員以上，需重新輸入密碼），紀錄保留並列入月報")
-            vb.clicked.connect(self.void_payment)
-            pay_row.addWidget(vb)
-        if self.get_session().can("data_migration"):
-            mb = QPushButton("資料移植（手動輸入剩餘堂數）…")
-            mb.setToolTip("只在導入系統、從舊系統搬資料時使用（任何帳號，填原因即可，列入月報）")
-            mb.setStyleSheet("color:#c0392b;")
-            mb.clicked.connect(self.migrate)
-            pay_row.addWidget(mb)
-        pay_row.addStretch()
-        self.dl.addLayout(pay_row)
-        for text, fn, kind in (("編輯資料", self.edit, None), ("報名課程", self.enroll, None),
-                               ("繳費", self.pay, "primary"), leave_btn, ("刪除學生", self.archive, "danger")):
+        # v1.1.8：最常用的三個放第一排，其他縮短放第二排（完整說明在滑鼠提示）
+        can = self.get_session().can
+        top = QHBoxLayout()
+        for text, fn, kind in (("繳費", self.pay, "primary"), ("編輯資料", self.edit, None),
+                               ("報名課程", self.enroll, None)):
             b = QPushButton(text)
             if kind:
                 b.setProperty("kind", kind)
+            b.setMinimumHeight(40)
             b.clicked.connect(fn)
-            btns.addWidget(b)
-        self.dl.addLayout(btns)
+            top.addWidget(b, 1)
+        self.dl.addLayout(top)
+        more = QHBoxLayout()
+        items = [("延長", self.request_extension, "", "學生因特殊原因無法在期限內上完：選取一筆繳費後申請，需管理員以上核准，可重複申請")]
+        if can("payment_void"):
+            items.append(("沖銷", self.void_payment, "", "繳費輸入錯誤時使用：選取一筆繳費（管理員以上，需重新輸入密碼），紀錄保留並列入月報"))
+        if can("data_migration"):
+            items.append(("移植", self.migrate, "color:#c0392b;",
+                          "資料移植：只在導入系統、從舊系統搬剩餘堂數時使用（任何帳號，填原因即可，列入月報）"))
+        items.append(("復課", self.resume, "", "取消「休」，恢復上課") if s["on_leave_at"] else
+                     ("設為休", self.set_on_leave, "", "長期不來上課：資料保留，但不能排課、不列入報表"))
+        for text, fn, css, tip in items:
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.setStyleSheet(css)
+            b.clicked.connect(fn)
+            more.addWidget(b)
+        more.addStretch()
+        b = QPushButton("刪除學生")
+        b.setProperty("kind", "danger")
+        b.clicked.connect(self.archive)
+        more.addWidget(b)
+        self.dl.addLayout(more)
+
+    # ----- 點選報名課程：編輯、刪除／退款（v1.1.8） -----
+    def row_menu(self, row):
+        """某一列報名／繳費可以做的事。沒繳費：編輯、刪除；已繳費：編輯、申請退款（最高管理員核准）。"""
+        e, pid = self.row_enrollments[row], self.pay_ids[row]
+        m = QMenu(self)
+        m.addAction("編輯報名（課程、老師）…", lambda: self.edit_enrollment(e))
+        if not enrollments.is_paid(self.conn, e["id"]):
+            m.addAction("刪除這個報名…", lambda: self.delete_enrollment(e))
+            return m
+        p = self.conn.execute("SELECT voided_at, refunded_at FROM payments WHERE id = ?", (pid,)).fetchone()
+        waiting = self.conn.execute("SELECT 1 FROM refund_requests WHERE payment_id = ? AND status = 'pending'",
+                                    (pid,)).fetchone()
+        if waiting:
+            m.addAction("退款申請等待最高管理員核准").setEnabled(False)
+        elif not p["voided_at"] and not p["refunded_at"]:
+            m.addAction("刪除報名（已繳費，申請退款）…", lambda: self.refund(e, pid))
+        return m
+
+    def open_row_menu(self, row, _col):
+        from PySide6.QtGui import QCursor
+        if 0 <= row < len(self.row_enrollments):
+            self.menu = self.row_menu(row)
+            self.menu.popup(QCursor.pos())
+
+    def edit_enrollment(self, e):
+        paid = enrollments.is_paid(self.conn, e["id"])
+        d, course, teacher = self._enroll_form(f"編輯報名：{e['student']}", e)
+        course.setEnabled(not paid)
+        if paid:
+            course.setToolTip("已經繳費，不能改課程；要換課程請先申請退款，再重新報名")
+        if d.exec() != QDialog.Accepted:
+            return
+        if teacher.currentData() is None:
+            alerts.error(self, "這個課程目前沒有老師可以教，請先到「老師」頁設定")
+            return
+        ok, future = alerts.run(self, enrollments.update_enrollment, self.conn, self.get_session(), e["id"],
+                                course.currentData(), teacher.currentData())
+        if ok:
+            if future:
+                alerts.notice(self, "已更新報名", f"還有 {future} 堂已排好的課不會自動換老師。",
+                              "需要的話，請到日曆點那幾堂課逐一調整。")
+            else:
+                alerts.info(self, "沒有變動" if future is None else "已更新報名")
+            self.refresh()
+            self.changed.emit()
+
+    def delete_enrollment(self, e):
+        what = f"{people.course_name(e['instrument'], e['level'])}・{e['teacher']}"
+        if alerts.confirm(self, "刪除報名", f"確定刪除「{e['student']}」報名的 {what}？", "這個報名還沒有繳費，刪除後可以重新報名。"):
+            if alerts.run(self, enrollments.delete_enrollment, self.conn, self.get_session(), e["id"],
+                          success="已刪除報名")[0]:
+                self.refresh()
+                self.changed.emit()
+
+    def refund(self, e, pid):
+        from ui.refund_dialog import ask_refund
+        course = f"{e['student']}　{people.course_name(e['instrument'], e['level'])}・{e['teacher']}"
+        if ask_refund(self, self.conn, self.get_session(), pid, course):
+            self.refresh()
+            self.changed.emit()
 
     def _student_form(self, title, s=None):
         """新增／編輯學生。v1.1.6：生日必填；性別；身分（一般學生／社團學生＋社團名稱／社會人士）。"""
@@ -352,6 +445,9 @@ class StudentsPage(QWidget):
             return
         pid = self.pay_ids[r]
         p = self.conn.execute("SELECT * FROM payments WHERE id = ?", (pid,)).fetchone()
+        if p["refunded_at"]:
+            alerts.error(self, "這筆繳費已經退款，不能沖銷")
+            return
         if p["voided_at"]:
             alerts.error(self, "這筆繳費已經沖銷過了")
             return
@@ -389,8 +485,8 @@ class StudentsPage(QWidget):
                 self.refresh()
                 self.changed.emit()
 
-    def enroll(self):
-        s = self.current()
+    def _enroll_form(self, title, e=None):
+        """課程＋老師的表單（老師跟著課程變）。e：編輯時帶入原本的報名。"""
         course, teacher = QComboBox(), QComboBox()
         for c in people.list_course_types(self.conn):
             course.addItem(people.course_name(c['instrument'], c['level']), c["id"])
@@ -400,8 +496,16 @@ class StudentsPage(QWidget):
             for t in people.teachers_for_course(self.conn, course.currentData()):
                 teacher.addItem(t["name"], t["id"])
         course.currentIndexChanged.connect(load_teachers)
+        if e is not None:
+            course.setCurrentIndex(max(0, course.findData(e["course_type_id"])))
         load_teachers()
-        d = FormDialog(f"{s['name']} 報名課程", [("c", "課程", course), ("t", "老師", teacher)], self)
+        if e is not None and teacher.findData(e["teacher_id"]) >= 0:
+            teacher.setCurrentIndex(teacher.findData(e["teacher_id"]))
+        return FormDialog(title, [("c", "課程", course), ("t", "老師", teacher)], self), course, teacher
+
+    def enroll(self):
+        s = self.current()
+        d, course, teacher = self._enroll_form(f"{s['name']} 報名課程")
         if d.exec() == QDialog.Accepted:
             if teacher.currentData() is None:
                 alerts.error(self, "這個課程目前沒有老師可以教，請先到「老師」頁設定")

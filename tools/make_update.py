@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """開發端：產生並簽章「程式更新包」（不可交付給門市）。
 
-  python tools/make_update.py --notes "修正某某問題"
+  python tools/make_update.py
   → dist/SSMC-Update-<版本>.scsupd
 
 用 ~/.scs/developer_private.key 簽章（和授權同一把私鑰）；版本取自 scs/__init__.py。
@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from scs import updater  # noqa: E402
+from tools.check_notes import approved_text  # noqa: E402
 from tools.license_tool import DEFAULT_HOME, load_key, public_b64  # noqa: E402
 
 
@@ -28,7 +29,6 @@ def runtime_version():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--notes", default="", help="更新說明（門市匯入時會看到）")
     ap.add_argument("--key", default=str(DEFAULT_HOME / "developer_private.key"))
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -37,7 +37,7 @@ def main():
         sys.exit("私鑰和程式內建的公鑰不一致，門市不會接受這個更新包")
     version = updater.version_of_code(ROOT)
     out = Path(a.out) if a.out else ROOT / "dist" / f"SSMC-Update-{version}{updater.SUFFIX}"
-    m = updater.build_package(ROOT, out, key, runtime_version(), a.notes)
+    m = updater.build_package(ROOT, out, key, runtime_version(), approved_text(version))
     print(f"更新包：{out}（版本 {m['version']}，{len(m['files'])} 個檔案，{out.stat().st_size // 1024} KB，"
           f"需要執行環境 ≥ {m['min_runtime']}）")
 

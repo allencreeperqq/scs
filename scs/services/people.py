@@ -177,8 +177,8 @@ def archive_student(conn, session, student_id, reason, now=None):
                   before=dict(st), summary=f"刪除學生：{st['name']}（原因：{reason}）", now=now)
 
 
-def search_students(conn, keyword="", include_archived=False, limit=200, on_leave=None):
-    """on_leave：None 全部、True 只列「休」、False 不含「休」。"""
+def search_students(conn, keyword="", include_archived=False, limit=200, on_leave=None, teacher_id=None):
+    """on_leave：None 全部、True 只列「休」、False 不含「休」。teacher_id：只列目前報名這位老師的學生（v1.1.8）。"""
     sql = "SELECT * FROM students WHERE 1=1"
     params = []
     if not include_archived:
@@ -187,6 +187,9 @@ def search_students(conn, keyword="", include_archived=False, limit=200, on_leav
         sql += " AND on_leave_at IS NOT NULL"
     elif on_leave is False:
         sql += " AND on_leave_at IS NULL"
+    if teacher_id is not None:
+        sql += " AND id IN (SELECT student_id FROM enrollments WHERE teacher_id = ? AND is_active = 1)"
+        params.append(teacher_id)
     if keyword:
         sql += " AND (name LIKE ? OR phone LIKE ? OR club_name LIKE ?)"       # v1.1.6：也可以用社團名稱找
         params += [f"%{keyword}%", f"%{keyword}", f"%{keyword}%"]
@@ -287,6 +290,13 @@ def archive_teacher(conn, session, teacher_id, reason, password, now=None):
                      (clock.ts(now), session.user_id, reason, teacher_id))
         audit.log(conn, session.user_id, "teacher.archive", "teacher", teacher_id, before=dict(t),
                   summary=f"刪除老師：{t['name']}（原因：{reason}）", now=now)
+
+
+def teacher_student_counts(conn):
+    """{老師 id: 目前報名的學生人數}（不含已刪除的學生與報名）。"""
+    return dict(conn.execute("SELECT e.teacher_id, COUNT(DISTINCT e.student_id) FROM enrollments e "
+                             "JOIN students s ON s.id = e.student_id WHERE e.is_active = 1 AND s.archived_at IS NULL "
+                             "GROUP BY e.teacher_id").fetchall())
 
 
 def list_teachers(conn, include_archived=False):
