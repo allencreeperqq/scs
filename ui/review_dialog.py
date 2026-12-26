@@ -1,5 +1,5 @@
 """每日 21:00 核對視窗（需求 9）。"""
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QTableWidgetItem,
+from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QPushButton, QTableWidgetItem,
                                QVBoxLayout)
 from PySide6.QtGui import QColor
 
@@ -8,12 +8,13 @@ from scs.services import review
 from ui import alerts
 from ui.lesson_dialog import LessonDialog
 from ui.people_pages import table
+from ui.util import Dialog
 
 CAT_COLORS = {"completed": "#d6f2de", "leave": "#ece6f7", "absent": "#fbdada",
               "only_student": "#fff1c9", "only_teacher": "#fff1c9", "none": "#fbdada"}
 
 
-class ReviewDialog(QDialog):
+class ReviewDialog(Dialog):
     def __init__(self, conn, session, day=None, parent=None):
         super().__init__(parent)
         self.conn, self.session = conn, session

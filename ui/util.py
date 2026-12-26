@@ -1,3 +1,6 @@
+from PySide6.QtWidgets import QDialog
+
+
 def clear_layout(layout):
     """立即移除版面中的所有元件（deleteLater 只會延後刪除，舊畫面會暫時重疊）。"""
     while layout.count():
@@ -23,30 +26,22 @@ def enter_confirms(ok_button, *other_buttons):
     ok_button.setDefault(True)
 
 
-class FitToScreen:
-    """v1.1.4：任何視窗打開時，若比螢幕可用範圍大（例如 1366×768 小筆電、或 125%／150% 螢幕縮放），
-    自動縮到螢幕裡並置中，避免標題列或「確定」鈕跑到螢幕外面。只縮小、不放大。
+class Dialog(QDialog):
+    """本程式所有對話框的基底：打開時若比螢幕大，自動縮到螢幕裡並置中（見 fit_window）。
 
-    用法：app.installEventFilter(FitToScreen.install())（app.py）。
+    v1.1.9：原本用裝在整個程式上的事件過濾器，每個畫面事件都要呼叫一次 Python，日曆因此變慢。
     """
-    MARGIN = 0.96
 
-    @staticmethod
-    def install():
-        from PySide6.QtCore import QEvent, QObject
-
-        class _Filter(QObject):
-            def eventFilter(self, obj, ev):
-                if ev.type() == QEvent.Show and getattr(obj, "isWindow", None) and obj.isWindow():
-                    from PySide6.QtWidgets import QDialog, QMainWindow
-                    if isinstance(obj, (QDialog, QMainWindow)):
-                        fit_window(obj)
-                return False
-        return _Filter()
+    def showEvent(self, ev):
+        fit_window(self)
+        super().showEvent(ev)
 
 
-def fit_window(w, margin=FitToScreen.MARGIN):
-    """把視窗縮到螢幕可用範圍內（只縮小），並確保整個視窗都在螢幕裡。回傳是否有調整。"""
+SCREEN_MARGIN = 0.96
+
+
+def fit_window(w, margin=SCREEN_MARGIN):
+    """把視窗縮到螢幕可用範圍內（只縮小），並確保整個視窗都在螢幕裡（1366×768 小筆電、125%／150% 縮放）。回傳是否有調整。"""
     from PySide6.QtGui import QGuiApplication
     screen = w.screen() or QGuiApplication.primaryScreen()
     if screen is None:

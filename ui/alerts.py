@@ -7,11 +7,12 @@ L3 高風險：紅色對話框，需重新輸入密碼 +（可選）輸入指定
 """
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QVBoxLayout, QWidget)
+from ui.util import Dialog
 
 LEVEL_COLORS = {1: "#2f6fb0", 2: "#d9822b", 3: "#c0392b", "error": "#c0392b"}
 
 
-class _LevelDialog(QDialog):
+class _LevelDialog(Dialog):
     def __init__(self, parent, level, title, message, detail=None):
         super().__init__(parent)
         self.setWindowTitle(title)

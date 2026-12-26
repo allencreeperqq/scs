@@ -1,13 +1,14 @@
 """更新後第一次開啟：登入前顯示這次更新了什麼（v1.1.8）。每個版本只顯示一次。"""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QFrame, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
+from PySide6.QtWidgets import (QFrame, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
                                QWidget)
 
 import scs
 from scs import release_notes
+from ui.util import Dialog
 
 
-class WhatsNewDialog(QDialog):
+class WhatsNewDialog(Dialog):
     def __init__(self, notes, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"{scs.APP_SHORT} 已更新")

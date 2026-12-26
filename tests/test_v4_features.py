@@ -66,7 +66,7 @@ class TestTeacherColorAndPrefs(Base):
 
     def test_new_prefs(self):
         p = prefs.get_prefs(self.conn)
-        self.assertEqual((p["theme"], p["chip_overlap"], p["teacher_border"]), ("light", 80, 1))
+        self.assertEqual((p["theme"], p["chip_overlap"]), ("light", 80))
         self.assertIn("第三期", p["new_student_notice"])
         prefs.save_prefs(self.conn, self.admin, {"theme": "dark", "chip_overlap": 0}, now=T0)
         with self.assertRaises(ValidationError):
@@ -135,8 +135,7 @@ class TestV4Screens(Base):
         self.assertGreater(step2 / cw2, step / cw)
         cw3, step3 = cell.layout_for(600)                            # 夠寬：完全並排分開
         self.assertEqual(step3, cw3)
-        borders = {c.styleSheet().split("border:")[1].split(";")[0] for c in cell.chips}
-        self.assertEqual(len(borders), 2)                             # 不同老師不同外框顏色
+        self.assertEqual(len({c.color.name() for c in cell.chips}), 2)   # 不同老師不同顏色
         page.set_mode("week", date.today())
         self.assertEqual(page.table.horizontalHeader().highlight, date.today().weekday())
         prefs.save_prefs(self.conn, self.admin, {"chip_overlap": 0}, now=T0)

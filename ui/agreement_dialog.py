@@ -9,9 +9,10 @@
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QTextBrowser, QVBoxLayout
 
 from scs import agreement
+from ui.util import Dialog
 
 
-class AgreementDialog(QDialog):
+class AgreementDialog(Dialog):
     def __init__(self, parent=None, read_only=False, accepted_by=None, revision=False):
         super().__init__(parent)
         self.setWindowTitle(agreement.TITLE)

@@ -34,7 +34,23 @@ def _table(headers, rows):
 
 
 def _check(c):
-    return f"{_e(c[0])}<br/><span class='muted'>{_e(c[1])}</span>" if c else "<span class='bad'>未簽到</span>"
+    return [(c[0], ""), (c[1], "muted")] if c else [("未簽到", "bad")]
+
+
+class Grid:
+    """純文字的大表格：每格是 [(一行文字, 樣式)]，樣式為 ""、"b"（粗體）、"muted"（灰）、"bad"（紅字粗體）。
+
+    上課明細一個月可能有上千列，用 HTML 排版要好幾秒；PDF 直接照這個資料畫（ui/pdf.py），to_html() 只給預覽與測試用。
+    """
+    TAGS = {"": "{}", "b": "<b>{}</b>", "muted": "<span class='muted'>{}</span>", "bad": "<span class='bad'>{}</span>"}
+
+    def __init__(self, title, headers, rows):
+        self.title, self.headers, self.rows = title, headers, rows
+
+    def to_html(self):
+        return f"<h2>{_e(self.title)}</h2>" + _table(self.headers, [
+            ["<br/>".join(self.TAGS[style].format(_e(text)) for text, style in cell) for cell in row]
+            for row in self.rows])
 
 
 SECTIONS = [("summary", "本月摘要"), ("overview", "全店總覽與查帳"), ("teachers", "老師堂數"), ("students", "學生堂數"), ("details", "上課明細"),
@@ -146,14 +162,19 @@ def _sec_students(rep):
           s["forfeited"], _e(s["next_expiry"])] for s in rep["student_stats"]])
 
 
-def _sec_details(rep):
-    return _table(["日期", "時段", "學生", "剩餘堂數", "老師", "課程", "教室", "學生簽到／登記人", "老師簽到／登記人", "狀態"],
-                  [[_e(d["date"][5:]), _e(d["time"]), _e(d["student"]), f"<b>{d['remaining']}</b>",
-                    _e(d["teacher"]), _e(d["course"]), _e(d["room"]),
-                    _check(d["student_check"]) if d["status_code"] != "cancelled" else "",
-                    _check(d["teacher_check"]) if d["status_code"] != "cancelled" else "",
-                    _e(d["status"]) + (f"<br/><span class='muted'>{_e(d['note'])}</span>" if d["note"] else "")]
-                   for d in rep["details"]])
+def _details_grid(rep, title):
+    def one(x, style=""):
+        return [("" if x is None else str(x), style)]
+    rows = []
+    for d in rep["details"]:
+        cancelled = d["status_code"] == "cancelled"
+        rows.append([one(d["date"][5:]), one(d["time"]), one(d["student"]), one(d["remaining"], "b"), one(d["teacher"]),
+                     one(d["course"]), one(d["room"]),
+                     one("") if cancelled else _check(d["student_check"]),
+                     one("") if cancelled else _check(d["teacher_check"]),
+                     one(d["status"]) + (one(d["note"], "muted") if d["note"] else [])])
+    return Grid(title, ["日期", "時段", "學生", "剩餘堂數", "老師", "課程", "教室", "學生簽到／登記人", "老師簽到／登記人",
+                        "狀態"], rows)
 
 
 def _sec_leaves(rep):
@@ -185,15 +206,18 @@ def _store_line(rep):
     return f"<p class='store'>{_e(rep['store'])}</p>" if rep.get("store") else ""
 
 
-def monthly_html(rep, title_filter="", sections=None):
-    """sections：要印的區塊代號集合（見 SECTIONS）；None = 全部。編號會依實際印出的區塊重新排。"""
+def monthly_parts(rep, title_filter="", sections=None):
+    """月報內容，依序是 HTML 文字或 Grid（上課明細）。
+
+    sections：要印的區塊代號集合（見 SECTIONS）；None = 全部。編號會依實際印出的區塊重新排。
+    """
     y, m = rep["year"], rep["month"]
     want = set(sections) if sections is not None else {k for k, _ in SECTIONS}
     if title_filter and not rep.get("rentals"):
         want.discard("rentals")          # 依老師／學生篩選時沒有租借資料
-    parts = [f"<html><head><style>{CSS}</style></head><body>", _store_line(rep),
-             f"<h1>{y} 年 {m} 月 上課月報表{_e(title_filter)}</h1>",
-             f"<p class='muted'>產生時間 {_e(rep['generated_at'])}　產生者 {_e(rep['generated_by'])}　"
+    parts = [_store_line(rep)
+             + f"<h1>{y} 年 {m} 月 上課月報表{_e(title_filter)}</h1>"
+             + f"<p class='muted'>產生時間 {_e(rep['generated_at'])}　產生者 {_e(rep['generated_by'])}　"
              f"稽核紀錄完整性：{'正常' if rep['audit_chain_ok'] else '<span class=bad>異常，請通知管理員</span>'}"
              + (f"　稽核指紋：第 {rep['audit_fingerprint'][0]} 筆 #{rep['audit_fingerprint'][1]}"
                 if rep.get("audit_fingerprint") else "") + "</p>"]
@@ -205,11 +229,27 @@ def monthly_html(rep, title_filter="", sections=None):
             continue
         if key == "overview" and not rep.get("overview"):
             continue                     # 依老師／學生篩選時不印全店資料
-        parts.append(f"<h2>{NUMS[n]}、{title}</h2>")
-        parts.append(globals()["_sec_" + key](rep))
+        title = f"{NUMS[n]}、{title}"
         n += 1
-    parts.append("</body></html>")
-    return "".join(parts)
+        if key == "details" and rep["details"]:
+            parts.append(_details_grid(rep, title))
+            continue
+        body = _table(["日期", "時段", "學生"], []) if key == "details" else globals()["_sec_" + key](rep)
+        text = f"<h2>{title}</h2>" + body
+        if isinstance(parts[-1], str):
+            parts[-1] += text
+        else:
+            parts.append(text)
+    return [page(p) if isinstance(p, str) else p for p in parts]
+
+
+def page(body):
+    return f"<html><head><style>{CSS}</style></head><body>{body}</body></html>"
+
+
+def monthly_html(rep, title_filter="", sections=None):
+    """整份月報的 HTML（內容和 PDF 相同；預覽與測試用）。"""
+    return "".join(p if isinstance(p, str) else p.to_html() for p in monthly_parts(rep, title_filter, sections))
 
 
 def week_html(w):

@@ -50,6 +50,8 @@ class AdminPage(QWidget):
                                   ("audit_view", self.audit_tab, "稽核紀錄")):
             if s.can(perm):
                 self.tabs.addTab(build(), name)
+            elif perm == "user_manage" and s.can("staff_password_reset"):      # 管理員：只能重設職員密碼
+                self.tabs.addTab(self.staff_tab(), "職員密碼")
 
     def select_tab(self, name):
         for i in range(self.tabs.count()):
@@ -62,7 +64,7 @@ class AdminPage(QWidget):
         v = QVBoxLayout(w)
         row = QHBoxLayout()
         for text, fn in (("＋ 新增帳號", self.add_user), ("變更選取帳號的角色", self.change_role),
-                         ("停用／啟用選取帳號", self.toggle_user)):
+                         ("停用／啟用選取帳號", self.toggle_user), ("重設職員密碼…", self.reset_password)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -71,8 +73,8 @@ class AdminPage(QWidget):
         self.users = table(["帳號", "名稱", "角色", "狀態", "建立時間"])
         v.addWidget(self.users)
         note = QLabel("角色：最高管理員（只有一個）＞ 管理員 ＞ 職員。\n"
-                      "管理員可以：核准延長、補核對、撤銷已完成課堂、刪除老師、管理教室與時段、調整設定。\n"
-                      "只有最高管理員可以：管理帳號、匯入授權、查看稽核紀錄。最高管理員自己的操作不會出現在月報。")
+                      "管理員可以：核准延長、補核對、撤銷已完成課堂、刪除老師、管理教室與時段、調整設定、重設職員的密碼。\n"
+                      "只有最高管理員可以：管理帳號、匯入授權、查看稽核紀錄。所有人的操作（包含最高管理員）都會列入月報。")
         note.setObjectName("muted")
         note.setWordWrap(True)
         v.addWidget(note)
@@ -83,6 +85,59 @@ class AdminPage(QWidget):
         self.user_rows = admin.list_users(self.conn, self.get_session())
         fill(self.users, [[u["username"], u["display_name"], auth.ROLE_LABELS[u["role"]],
                            "啟用" if u["is_active"] else "停用", u["created_at"]] for u in self.user_rows])
+
+    # ----- 職員密碼（管理員） -----
+    def staff_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        row = QHBoxLayout()
+        b = QPushButton("重設選取職員的密碼…")
+        b.setProperty("kind", "primary")
+        b.clicked.connect(self.reset_password)
+        row.addWidget(b)
+        row.addStretch()
+        v.addLayout(row)
+        self.users = table(["帳號", "名稱", "狀態"])
+        self.users.doubleClicked.connect(lambda _i: self.reset_password())
+        v.addWidget(self.users)
+        note = QLabel("職員忘記密碼時，選取帳號後設定新密碼，再請本人登入。登入錯誤太多次被鎖住的帳號也會一起解除。\n"
+                      "只能重設一般職員的密碼；每次重設都會列入月報（不會記錄密碼內容）。")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        self.load_staff()
+        return w
+
+    def load_staff(self):
+        self.user_rows = [dict(u, role="staff") for u in auth.list_staff(self.conn, self.get_session())]
+        fill(self.users, [[u["username"], u["display_name"], "啟用" if u["is_active"] else "停用"]
+                          for u in self.user_rows])
+
+    def reset_password(self):
+        r = self.users.currentRow()
+        if not 0 <= r < len(self.user_rows):
+            alerts.error(self, "請先在表格中選取一個職員帳號")
+            return
+        u = self.user_rows[r]
+        if u["role"] != "staff":
+            alerts.error(self, "這裡只能重設一般職員的密碼")
+            return
+        p1, p2 = QLineEdit(), QLineEdit()
+        p1.setEchoMode(QLineEdit.Password)
+        p2.setEchoMode(QLineEdit.Password)
+        d = FormDialog(f"重設「{u['display_name']}」的密碼",
+                       [("p1", "新密碼（至少 8 字）", p1), ("p2", "再輸入一次", p2)], self)
+        if d.exec() != QDialog.Accepted:
+            return
+        if p1.text() != p2.text():
+            alerts.error(self, "兩次輸入的新密碼不一樣")
+            return
+        own = alerts.confirm_critical(self, "重設職員密碼", f"確定重設「{u['display_name']}」的密碼？",
+                                      "原本的密碼會立刻失效。請輸入您自己的登入密碼確認。")
+        if own is None:
+            return
+        alerts.run(self, auth.reset_staff_password, self.conn, self.get_session(), u["id"], p1.text(), own,
+                   success=f"已重設，請「{u['display_name']}」用新密碼登入")
 
     @staticmethod
     def role_combo(current="staff"):

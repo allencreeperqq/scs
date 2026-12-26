@@ -10,11 +10,12 @@ from scs import clock
 from scs.services import enrollments, payments, people
 from ui import alerts
 from ui.notify_dialog import mask
-from ui.util import clear_layout, enter_confirms
+from ui.util import Dialog, clear_layout, enter_confirms
 
 
 SEARCH_DELAY_MS = 300
 STUDENT_LIST_LIMIT = 5000
+STUDENT_PAGE = 300          # 一次先顯示幾位，捲到底再接著載入
 
 
 def table(headers):
@@ -45,7 +46,7 @@ def fill(t, rows):
             t.setItem(i, j, QTableWidgetItem("" if v is None else str(v)))
 
 
-class FormDialog(QDialog):
+class FormDialog(Dialog):
     def __init__(self, title, fields, parent=None):
         """fields: [(key, label, widget)]"""
         super().__init__(parent)
@@ -122,6 +123,7 @@ class StudentsPage(QWidget):
         split = QSplitter(Qt.Horizontal)
         self.table = table(["姓名", "狀態", "年齡", "身分", "電話", "剩餘堂數", "最近到期日"])
         self.table.itemSelectionChanged.connect(self.show_detail)
+        self.table.verticalScrollBar().valueChanged.connect(self.maybe_load_more)
         fixed_columns(self.table, {1: "狀態", 2: "年齡", 4: "0912-xxx-678", 5: "剩餘堂數", 6: "2027-01-11"})
         split.addWidget(self.table)
         self.detail = QFrame()
@@ -146,27 +148,25 @@ class StudentsPage(QWidget):
 
     def refresh(self):
         today = clock.now().date()
+        chosen = self.current() if getattr(self, "rows", None) else None
+        scroll = self.table.verticalScrollBar().value()
         self.load_teacher_filter()
         rows = people.search_students(self.conn, self.search.text().strip(), limit=STUDENT_LIST_LIMIT + 1,
                                       on_leave=self.status_filter.currentData(),
                                       teacher_id=self.teacher_filter.currentData())
         more = len(rows) > STUDENT_LIST_LIMIT
         self.rows = rows[:STUDENT_LIST_LIMIT]
-        sums = payments.student_summaries(self.conn, today, [s["id"] for s in self.rows])   # 一次算完
-        data = []
-        for s in self.rows:
-            sm = sums[s["id"]]
-            data.append([s["name"], "休" if s["on_leave_at"] else "", people.age(s["birthday"], today) or "",
-                         people.student_kind_text(s), mask(s["phone"]), sm["remaining"], sm["next_expiry"] or ""])
-        self.table.setUpdatesEnabled(False)
-        fill(self.table, data)
-        for i, s in enumerate(self.rows):            # 「休」標籤：灰底橘字
-            if s["on_leave_at"]:
-                it = self.table.item(i, 1)
-                it.setForeground(QColor("#ffffff"))
-                it.setBackground(QColor("#d9822b"))
-                it.setTextAlignment(Qt.AlignCenter)
-        self.table.setUpdatesEnabled(True)
+        self.balances = payments.list_balances(self.conn, today)
+        self.table.blockSignals(True)                    # 重新載入完才更新右邊，選取的學生保持不變
+        self.table.setRowCount(0)
+        self.load_more()
+        at = next((i for i, s in enumerate(self.rows) if chosen and s["id"] == chosen["id"]), None)
+        if at is not None:
+            while self.table.rowCount() <= at:
+                self.load_more()
+            self.table.selectRow(at)
+            self.table.verticalScrollBar().setValue(scroll)
+        self.table.blockSignals(False)
         if more:      # 原本固定只列 2000 人又沒有提示，看起來像總數
             self.count.setText(f"只顯示前 {STUDENT_LIST_LIMIT} 人，請用搜尋縮小範圍")
             self.count.setStyleSheet("color:#d9822b;font-weight:bold;")
@@ -174,6 +174,29 @@ class StudentsPage(QWidget):
             self.count.setText(f"共 {len(self.rows)} 人")
             self.count.setStyleSheet("")
         self.show_detail()
+
+    def maybe_load_more(self, value):
+        if self.table.rowCount() < len(self.rows) and value >= self.table.verticalScrollBar().maximum() - 5:
+            self.load_more()
+
+    def load_more(self):
+        """接著顯示下一批學生（v1.1.9：先顯示 300 位，捲到底再載入，人數多時打開較快）。"""
+        today = clock.now().date()
+        start = self.table.rowCount()
+        batch = self.rows[start:start + STUDENT_PAGE]
+        self.table.setUpdatesEnabled(False)
+        self.table.setRowCount(start + len(batch))
+        for i, s in enumerate(batch, start):
+            left, until = self.balances.get(s["id"], (0, ""))
+            for j, v in enumerate((s["name"], "休" if s["on_leave_at"] else "", people.age(s["birthday"], today) or "",
+                                   people.student_kind_text(s), mask(s["phone"]), left, until)):
+                self.table.setItem(i, j, QTableWidgetItem("" if v is None else str(v)))
+            if s["on_leave_at"]:                     # 「休」標籤：灰底橘字
+                it = self.table.item(i, 1)
+                it.setForeground(QColor("#ffffff"))
+                it.setBackground(QColor("#d9822b"))
+                it.setTextAlignment(Qt.AlignCenter)
+        self.table.setUpdatesEnabled(True)
 
     def current(self):
         r = self.table.currentRow()
@@ -657,7 +680,7 @@ class TeachersPage(QWidget):
         fill(self.table, [["", t["name"], mask(t["phone"]), t["contact"],
                            "、".join(labels.get(c, "?") for c in teaches.get(t["id"], [])),
                            t["note"]] for t in self.rows])
-        for i, t in enumerate(self.rows):    # 日曆課堂方塊的外框顏色
+        for i, t in enumerate(self.rows):    # 日曆課堂方塊的顏色
             self.table.item(i, 0).setBackground(QColor(people.teacher_color(t["id"], t["color"])))
 
     def current(self):
@@ -668,7 +691,7 @@ class TeachersPage(QWidget):
         return None
 
     def pick_courses(self, selected=()):
-        dlg = QDialog(self)
+        dlg = Dialog(self)
         dlg.setWindowTitle("可教課程")
         lay = QVBoxLayout(dlg)
         grid = QGridLayout()
@@ -721,7 +744,7 @@ class TeachersPage(QWidget):
             return
         from PySide6.QtWidgets import QColorDialog
         c = QColorDialog.getColor(QColor(people.teacher_color(t["id"], t["color"])), self,
-                                  f"{t['name']} 的顏色（日曆課堂方塊外框）")
+                                  f"{t['name']} 的顏色（日曆課堂方塊）")
         if c.isValid() and alerts.run(self, people.update_teacher, self.conn, self.get_session(), t["id"],
                                       color=c.name(), success="已更新顏色")[0]:
             self.refresh()

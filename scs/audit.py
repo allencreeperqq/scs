@@ -8,14 +8,11 @@ import json
 from . import clock
 
 GENESIS = "0" * 64
+_encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode      # 重複使用，驗證整條鏈時較快
 
 
 def _digest(prev_hash, ts, user_id, action, entity, entity_id, before_json, after_json, summary):
-    payload = json.dumps(
-        [prev_hash, ts, user_id, action, entity, entity_id, before_json, after_json, summary],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+    payload = _encode([prev_hash, ts, user_id, action, entity, entity_id, before_json, after_json, summary])
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -66,20 +63,21 @@ def check_fingerprint(conn, count, hash_prefix):
 def verify_chain(conn, last=None):
     """回傳第一筆被竄改的 id；全部正確回傳 None。last：只驗最後 N 筆（啟動時快速檢查用）。"""
     prev = GENESIS
-    rows = conn.execute("SELECT * FROM audit_logs ORDER BY id")
+    skip = 0
     if last:
         total = conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
         if total > last:
-            rows = conn.execute("SELECT * FROM audit_logs ORDER BY id LIMIT -1 OFFSET ?", (total - last,))
-            prev = None
-    for r in rows:
+            skip, prev = total - last, None
+    cur = conn.cursor()
+    cur.row_factory = None                   # 直接用 tuple，幾十萬筆時省下不少時間；檢查的內容不變
+    cur.execute("SELECT id, prev_hash, hash, ts, user_id, action, entity, entity_id, before_json, after_json, summary "
+                "FROM audit_logs ORDER BY id LIMIT -1 OFFSET ?", (skip,))
+    for rid, prev_hash, saved, *fields in cur:
         if prev is None:                     # 從中間開始：以第一筆記錄的 prev_hash 為起點
-            prev = r["prev_hash"]
-        expected = _digest(prev, r["ts"], r["user_id"], r["action"], r["entity"], r["entity_id"],
-                           r["before_json"], r["after_json"], r["summary"])
-        if r["prev_hash"] != prev or r["hash"] != expected:
-            return r["id"]
-        prev = r["hash"]
+            prev = prev_hash
+        if prev_hash != prev or saved != _digest(prev, *fields):
+            return rid
+        prev = saved
     return None
 
 
@@ -98,8 +96,9 @@ def monthly_summary(conn, year, month, include_root=True):
     v1.1.5 起所有帳號（包含最高管理員）的操作都列入月報（原本最高管理員的操作不列入）。
     include_root 只為相容舊呼叫保留，不再有作用。
     """
-    prefix = f"{year:04d}-{month:02d}-"
+    start = f"{year:04d}-{month:02d}-"                              # 用範圍查詢才用得到 ts 索引（LIKE 不行）
+    end = f"{year + month // 12:04d}-{month % 12 + 1:02d}-"
     return conn.execute(
         f"SELECT a.ts, a.summary, {who_sql('u')} AS by_name FROM audit_logs a "
         "LEFT JOIN users u ON u.id = a.user_id "
-        "WHERE a.summary IS NOT NULL AND a.ts LIKE ? ORDER BY a.id", (prefix + "%",)).fetchall()
+        "WHERE a.summary IS NOT NULL AND a.ts >= ? AND a.ts < ? ORDER BY a.id", (start, end)).fetchall()

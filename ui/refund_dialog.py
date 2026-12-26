@@ -5,9 +5,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBox
 from scs import clock
 from scs.services import enrollments, payments
 from ui import alerts
+from ui.util import Dialog
 
 
-class RefundDialog(QDialog):
+class RefundDialog(Dialog):
     def __init__(self, conn, payment_id, course, parent=None):
         super().__init__(parent)
         self.setWindowTitle("申請退款")

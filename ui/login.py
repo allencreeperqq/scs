@@ -1,10 +1,11 @@
-from PySide6.QtWidgets import QDialog, QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from scs import auth
 from scs.errors import SCSError
+from ui.util import Dialog
 
 
-class LoginDialog(QDialog):
+class LoginDialog(Dialog):
     def __init__(self, conn, title="登入", hint=None, parent=None):
         super().__init__(parent)
         self.conn, self.session = conn, None
@@ -65,7 +66,7 @@ class LoginDialog(QDialog):
         self.accept()
 
 
-class RootResetDialog(QDialog):
+class RootResetDialog(Dialog):
     """最高管理員忘記密碼：用建立最高管理員時抄下的救援碼自己重設。
     救援碼也遺失：請開發者協助，用開發者備援帳號（帳號 ssmc＋備援金鑰）修改帳號密碼。
     """
@@ -121,7 +122,7 @@ class RootResetDialog(QDialog):
         self.accept()
 
 
-class SupportDialog(QDialog):
+class SupportDialog(Dialog):
     """開發者備援帳號（v1.1.0）：貼上開發者給的備援金鑰 → 帳號救援選單（修改任何帳號的登入帳號與密碼）。"""
 
     def __init__(self, conn, key="", parent=None):
@@ -252,7 +253,7 @@ class SupportDialog(QDialog):
         self.load(uid)
 
 
-class SetupAdminDialog(QDialog):
+class SetupAdminDialog(Dialog):
     """第一次啟動：建立唯一的最高管理員。"""
 
     def __init__(self, conn, parent=None):

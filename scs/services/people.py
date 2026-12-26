@@ -11,13 +11,24 @@ STUDENT_FIELDS = ("name", "birthday", "phone", "contact", "guardian", "note", "g
 GENDERS = {"M": "男", "F": "女", "O": "其他"}
 STUDENT_TYPES = {"general": "一般學生", "club": "社團學生", "adult": "社會人士"}
 TEACHER_FIELDS = ("name", "phone", "contact", "hourly_rate", "note", "color")
-# 老師外框顏色（沒指定時依老師編號輪流使用），彼此差異明顯
+# 老師在日曆上的顏色（沒指定時依老師編號使用），彼此差異明顯；超過這些數量時自動產生其他顏色
 TEACHER_PALETTE = ["#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#42d4f4", "#f032e6", "#9a6324",
                    "#469990", "#800000", "#808000", "#000075", "#bfa300", "#dcbeff", "#aaffc3", "#ff7f50"]
 
 
 def teacher_color(teacher_id, color=None):
-    return color or TEACHER_PALETTE[(teacher_id - 1) % len(TEACHER_PALETTE)]
+    if color:
+        return color
+    n = teacher_id - 1
+    if n < len(TEACHER_PALETTE):
+        return TEACHER_PALETTE[n]
+    hue, light = (n * 0.61803) % 1 * 12, (0.35, 0.5, 0.65)[n % 3]      # 黃金比例取色相：相鄰編號的顏色差很多
+    a = 0.6 * min(light, 1 - light)
+    rgb = []
+    for k in (0, 8, 4):                              # HSL → RGB
+        t = (k + hue) % 12
+        rgb.append(round(255 * (light - a * max(-1, min(t - 3, 9 - t, 1)))))
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
 
 
 def teacher_colors(conn):

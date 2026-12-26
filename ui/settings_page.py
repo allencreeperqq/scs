@@ -6,8 +6,8 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout,
                                QWidget)
 
@@ -29,25 +29,6 @@ def spin(lo, hi, value, suffix=""):
     s.setValue(value)
     s.setSuffix(suffix)
     return s
-
-
-class ColorButton(QPushButton):
-    def __init__(self, color):
-        super().__init__()
-        self.setFixedWidth(90)
-        self.clicked.connect(self.pick)
-        self.set_color(color)
-
-    def set_color(self, color):
-        self.color = color
-        self.setText(color)
-        light = QColor(color).lightness() > 140
-        self.setStyleSheet(f"QPushButton{{background:{color};color:{'#000' if light else '#fff'};}}")
-
-    def pick(self):
-        c = QColorDialog.getColor(QColor(self.color), self, "選擇顏色")
-        if c.isValid():
-            self.set_color(c.name())
 
 
 class SettingsPage(QWidget):
@@ -133,11 +114,6 @@ class SettingsPage(QWidget):
                        p["chip_detail"]))
         self.add(f, "chip_overlap", "同時段多堂課：欄太窄時最多左右重疊",
                  spin(*P.RANGES["chip_overlap"], p["chip_overlap"], " %"))
-        tb = QCheckBox("課堂方塊外框用老師的顏色（老師頁可設定每位老師的顏色）")
-        tb.setChecked(bool(p["teacher_border"]))
-        tb.setEnabled(self.editable)
-        self.fields["teacher_border"] = tb
-        f.addRow(tb)
         self.add(f, "week_row_height", "日／週檢視每個時段的最小高度",
                  spin(*P.RANGES["week_row_height"], p["week_row_height"], " px"))
         self.add(f, "month_row_height", "月檢視每週的高度", spin(*P.RANGES["month_row_height"], p["month_row_height"], " px"))
@@ -147,20 +123,6 @@ class SettingsPage(QWidget):
         tip.setObjectName("muted")
         tip.setWordWrap(True)
         f.addRow(tip)
-
-        f = self.group("課堂顏色（背景／文字）")
-        self.colors = {}
-        for k in P.STATUS_KEYS:
-            bg, fg = p["color_" + k].split(",")
-            b1, b2 = ColorButton(bg), ColorButton(fg)
-            box = QHBoxLayout()
-            box.addWidget(b1)
-            box.addWidget(b2)
-            box.addStretch()
-            f.addRow(P.STATUS_NAMES[k], box)
-            self.colors[k] = (b1, b2)
-            for b in (b1, b2):
-                b.setEnabled(self.editable)
 
         f = self.group("操作")
         self.add(f, "idle_logout_minutes", "閒置自動登出",
@@ -195,8 +157,6 @@ class SettingsPage(QWidget):
                 out[k] = int(w.isChecked())
             elif isinstance(w, QPlainTextEdit):
                 out[k] = w.toPlainText().strip()
-        for k, (b1, b2) in self.colors.items():
-            out["color_" + k] = f"{b1.color},{b2.color}"
         return out
 
     def preview_side(self, value):

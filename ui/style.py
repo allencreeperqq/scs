@@ -157,9 +157,8 @@ def current_theme():
 
 
 def apply_prefs(app, prefs):
-    """套用設定頁的顯示設定（主題、字體大小、課堂顏色）。可在執行中重複呼叫。"""
+    """套用設定頁的顯示設定（主題、字體大小）。可在執行中重複呼叫。"""
     from PySide6.QtCore import Qt
-    from scs.services.prefs import lesson_colors
     theme = prefs.get("theme", "light")
     app.setProperty("scs_theme", theme)
     try:
@@ -167,7 +166,6 @@ def apply_prefs(app, prefs):
     except AttributeError:  # 較舊的 Qt
         pass
     app.setPalette(build_palette(theme))
-    LESSON_COLORS.update(lesson_colors(prefs))
     app.setStyleSheet(build_qss(prefs["font_size"], theme))
 
 
@@ -186,13 +184,3 @@ def apply_theme(app, prefs=None):
     else:
         app.setPalette(build_palette("light"))
         app.setStyleSheet(build_qss())
-
-# 課堂狀態色塊：(背景, 文字)
-LESSON_COLORS = {
-    "scheduled": ("#e3edf9", "#1d3f66"),
-    "partial": ("#fff1c9", "#6b4e00"),
-    "completed": ("#d6f2de", "#145a2a"),
-    "leave": ("#ece6f7", "#4b3a73"),
-    "absent": ("#fbdada", "#7a1a1a"),
-    "cancelled": ("#eeeeee", "#888888"),
-}

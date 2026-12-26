@@ -2,19 +2,20 @@
 from datetime import date
 
 from PySide6.QtCore import QDate
-from PySide6.QtWidgets import (QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QComboBox, QDateEdit, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSpinBox, QVBoxLayout)
 
 from scs.errors import SCSError
 from scs.services import lessons, payments, people
 from ui import alerts
+from ui.util import Dialog
 
 
 def qdate(d):
     return QDate(d.year, d.month, d.day)
 
 
-class ScheduleDialog(QDialog):
+class ScheduleDialog(Dialog):
     """mode: 'new' 新增、'edit' 調整既有課堂、'makeup' 為請假課堂安排調課。"""
 
     def __init__(self, conn, session, mode="new", lesson=None, day=None, slot=None, parent=None, room_id=None):

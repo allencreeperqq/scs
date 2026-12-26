@@ -7,7 +7,7 @@ from scs.errors import SCSError
 from scs.services import attendance, leave, lessons, payments, people, review
 from ui import alerts
 from ui.notify_dialog import NotifyDialog
-from ui.util import clear_layout
+from ui.util import Dialog, clear_layout
 from ui.schedule_dialog import ScheduleDialog
 
 
@@ -18,7 +18,7 @@ def load_lesson(conn, lesson_id):
             return r
 
 
-class LeaveDialog(QDialog):
+class LeaveDialog(Dialog):
     def __init__(self, lesson, parent=None):
         super().__init__(parent)
         self.setWindowTitle("請假登記")
@@ -55,7 +55,7 @@ class LeaveDialog(QDialog):
         enter_confirms(ok, c)
 
 
-class LessonDialog(QDialog):
+class LessonDialog(Dialog):
     def __init__(self, conn, session, lesson_id, parent=None):
         super().__init__(parent)
         self.conn, self.session, self.lesson_id = conn, session, lesson_id

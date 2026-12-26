@@ -3,9 +3,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QDate, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialogButtonBox, QFileDialog, QFormLayout,
                                QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QRadioButton,
                                QSpinBox, QVBoxLayout, QWidget)
+
+from shiboken6 import isValid
 
 from scs import audit, clock
 from scs.db import transaction
@@ -13,6 +15,8 @@ from scs.reports import data, render
 from scs.services import people, report_lock
 from ui import alerts
 from ui.pdf import html_to_pdf
+from ui.report_job import MonthJob
+from ui.util import Dialog
 
 
 class ReportsPage(QWidget):
@@ -81,6 +85,7 @@ class ReportsPage(QWidget):
         b = QPushButton("匯出月報 PDF")
         b.setProperty("kind", "primary")
         b.clicked.connect(self.export_month)
+        self.month_button = b
         f.addRow("", b)
         lay.addWidget(box)
 
@@ -177,23 +182,14 @@ class ReportsPage(QWidget):
         for s in people.search_students(self.conn, limit=5000):
             self.m_student.addItem(s["name"], s["id"])
 
-    def _save(self, default_name, html, landscape, what, keys=None):
+    def _ask_path(self, default_name):
         path, _ = QFileDialog.getSaveFileName(self, "儲存 PDF", str(Path.home() / default_name), "PDF (*.pdf)")
-        if not path:
-            return
-        if not path.lower().endswith(".pdf"):
-            path += ".pdf"
-        try:
-            html_to_pdf(html, path, landscape=landscape, keys=keys)
-        except (OSError, ValueError) as e:
-            alerts.error(self, f"PDF 匯出失敗：{e}")
-            return
-        s = self.get_session()
+        return path + ".pdf" if path and not path.lower().endswith(".pdf") else path
+
+    def _log_export(self, session, what, path, encrypted):
         with transaction(self.conn):
-            audit.log(self.conn, s.user_id, "report.export",
-                      after={"what": what, "path": path, "encrypted": bool(keys)})
-        alerts.info(self, "已匯出 PDF（已加密，開啟時要輸入最高管理員的登入密碼）" if keys else "已匯出 PDF")
-        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            audit.log(self.conn, session.user_id, "report.export",
+                      after={"what": what, "path": path, "encrypted": encrypted})
 
     def show_report_password(self):
         pw = alerts.confirm_critical(self, "查看 v0.7 舊報表密碼", "請輸入您的登入密碼。",
@@ -208,7 +204,7 @@ class ReportsPage(QWidget):
                     else f"，用於 {at[:10]} ～ {rows[i - 1][0][:10]} 匯出的報表）")
                  for i, (at, by, p) in enumerate(rows)]
         lines.append("\n升級到 v0.8 之後匯出的報表，請用最高管理員的登入密碼打開。")
-        d = QDialog(self)
+        d = Dialog(self)
         d.setWindowTitle("v0.7 舊報表密碼")
         v = QVBoxLayout(d)
         lab = QLabel("\n".join(lines))
@@ -235,13 +231,34 @@ class ReportsPage(QWidget):
         if not sections:
             alerts.error(self, "請至少勾選一個要列印的項目")
             return
-        rep = data.monthly_report(self.conn, y, m, teacher_id=self.m_teacher.currentData(),
-                                  student_id=self.m_student.currentData(), generated_by=s.display_name,
-                                  student_scope="all" if self.scope_all.isChecked() else "lessons")
         filt = "".join(f"（{c.currentText()}）" for c in (self.m_teacher, self.m_student) if c.currentData())
-        self._save(f"月報_{y}-{m:02d}{filt}.pdf", render.monthly_html(rep, filt, sections), True,
-                   f"月報 {y}-{m:02d}{filt}（{'、'.join(t for k, t in render.SECTIONS if k in sections)}）",
-                   keys=keys)
+        path = self._ask_path(f"月報_{y}-{m:02d}{filt}.pdf")
+        if not path:
+            return
+        what = f"月報 {y}-{m:02d}{filt}（{'、'.join(t for k, t in render.SECTIONS if k in sections)}）"
+        # 在另一個程序產生，這段時間可以照常使用（v1.1.9）
+        job = MonthJob(self.conn, {
+            "year": y, "month": m, "path": path, "generated_by": s.display_name, "now": clock.ts(clock.now()),
+            "teacher_id": self.m_teacher.currentData(), "student_id": self.m_student.currentData(),
+            "student_scope": "all" if self.scope_all.isChecked() else "lessons",
+            "title_filter": filt, "sections": sorted(sections)}, keys)
+        self.month_button.setEnabled(False)
+        self.month_button.setText("正在產生月報…")
+
+        def done(error):
+            if not error:
+                self._log_export(s, what, path, True)       # 中途換頁或交班也照樣留下紀錄
+            if not isValid(self):
+                return
+            self.month_button.setEnabled(True)
+            self.month_button.setText("匯出月報 PDF")
+            if error:
+                alerts.error(self, f"PDF 匯出失敗：{error}")
+                return
+            alerts.info(self, "已匯出 PDF（已加密，開啟時要輸入最高管理員的登入密碼）")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        job.done.connect(done)
+        job.start()
 
     def pick_sections(self, keys):
         for k, cb in self.sec_boxes.items():
@@ -252,5 +269,14 @@ class ReportsPage(QWidget):
             alerts.error(self, "請先建立老師")
             return
         w = data.teacher_week(self.conn, self.w_teacher.currentData(), self.w_date.date().toPython())
-        self._save(f"週行程_{w['teacher']}_{w['days'][0]}.pdf", render.week_html(w), True,
-                   f"週行程 {w['teacher']} {w['days'][0]}")
+        path = self._ask_path(f"週行程_{w['teacher']}_{w['days'][0]}.pdf")
+        if not path:
+            return
+        try:
+            html_to_pdf(render.week_html(w), path, landscape=True)
+        except (OSError, ValueError) as e:
+            alerts.error(self, f"PDF 匯出失敗：{e}")
+            return
+        self._log_export(self.get_session(), f"週行程 {w['teacher']} {w['days'][0]}", path, False)
+        alerts.info(self, "已匯出 PDF")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))

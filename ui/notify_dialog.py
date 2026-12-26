@@ -1,9 +1,10 @@
 """異動後的「是否已通知學生與老師」確認清單（需求 3）。系統不會自動發送訊息。"""
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout)
 
 from scs.services import lessons
 from ui import alerts
+from ui.util import Dialog
 
 
 def mask(phone):
@@ -11,7 +12,7 @@ def mask(phone):
     return p[:4] + "-xxx-" + p[-3:] if len(p) >= 8 else p
 
 
-class NotifyDialog(QDialog):
+class NotifyDialog(Dialog):
     def __init__(self, conn, session, lesson_id=None, parent=None):
         super().__init__(parent)
         self.conn, self.session = conn, session

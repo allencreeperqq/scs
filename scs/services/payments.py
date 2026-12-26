@@ -283,6 +283,32 @@ def student_summaries(conn, today, student_ids=None):
     return {sid: _summarize(by.get(sid, [])) for sid in ids}
 
 
+_LIST_SQL = f"""
+SELECT e.student_id,
+       p.lessons_total - (SELECT COUNT(*) FROM lessons l WHERE l.payment_id = p.id
+                          AND l.status IN ({','.join(f"'{s}'" for s in CONSUMING)})) AS remaining,
+       date(p.base_valid_until, '+' || COALESCE((SELECT SUM(days) FROM payment_extensions x
+            WHERE x.payment_id = p.id AND x.status = 'approved'), 0) || ' days') AS valid_until
+FROM payments p JOIN enrollments e ON e.id = p.enrollment_id
+WHERE p.voided_at IS NULL AND p.refunded_at IS NULL
+  AND (p.base_valid_until >= ? OR EXISTS (SELECT 1 FROM payment_extensions x
+                                          WHERE x.payment_id = p.id AND x.status = 'approved'))
+"""
+
+
+def list_balances(conn, today):
+    """學生清單專用（v1.1.9）：{學生 id: (剩餘堂數, 最近到期日 ISO 字串)}；沒有有效堂數的學生不會出現。
+
+    只算還沒到期的繳費，不必把歷年全部繳費讀進來。結果必須和 student_summaries() 相同（有測試比對）。
+    """
+    t, out = clock.parse_date(today).isoformat(), {}
+    for sid, left, until in conn.execute(_LIST_SQL, (t,)):
+        if left > 0 and until >= t:
+            n, first = out.get(sid, (0, until))
+            out[sid] = (n + left, min(first, until))
+    return out
+
+
 def student_summary(conn, student_id, today):
     """學生卡片顯示用：所有繳費合計。"""
     return student_summaries(conn, today, [student_id])[student_id]

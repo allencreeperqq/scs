@@ -9,9 +9,10 @@ from scs import clock
 from scs.config import DEFAULT_EXTENSION_DAYS, EXTENSION_DAY_CHOICES
 from scs.services import leave, payments
 from ui import alerts
+from ui.util import Dialog
 
 
-class ExtensionDialog(QDialog):
+class ExtensionDialog(Dialog):
     def __init__(self, conn, payment_id, default_category=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("申請延長時間")

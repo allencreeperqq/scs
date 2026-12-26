@@ -80,6 +80,9 @@ def build_simulation(sim_path, real_db):
 
 
 def main():
+    if "--export-month" in sys.argv[1:]:         # 在背景產生月報的子程序（ui/report_job.py），不開視窗
+        from ui import report_job
+        return report_job.child_main()
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=str(DEFAULT_DB))
     ap.add_argument("--simulate", action="store_true", help="產生並開啟模擬資料")
@@ -103,9 +106,6 @@ def main():
     import scs
     app.setApplicationName(scs.APP_NAME)
     app.setWindowIcon(QIcon(str(ICON_PATH)))
-    from ui.util import FitToScreen
-    app._fit_filter = FitToScreen.install()          # 視窗比螢幕大（小筆電、螢幕縮放）時自動縮到螢幕裡
-    app.installEventFilter(app._fit_filter)
     install_error_handler(Path(args.db).parent / "error.log")
     if args.simulate:
         apply_theme(app)
@@ -119,7 +119,7 @@ def main():
     from scs.services.prefs import get_prefs
     apply_theme(app, get_prefs(conn))
     activity = ActivityFilter()
-    app.installEventFilter(activity)
+    app.focusWindowChanged.connect(activity.watch)     # 每個視窗（含對話框）取得焦點時掛上，不必過濾整個程式的事件
 
     from scs import auth
     from ui.agreement_dialog import ensure_accepted

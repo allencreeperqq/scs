@@ -108,8 +108,16 @@ def check_space(folder, need, what="硬碟"):
 
 
 def run_daily(conn, keep=30, extra_dir="", now=None):
-    """每日自動備份；回傳 (主要備份檔, 第二位置錯誤訊息或 None)。保留份數不變（R10），只在備份前檢查空間。"""
+    """每日自動備份；回傳 (主要備份檔, 第二位置錯誤訊息或 None)。"""
     now = now or clock.now()
+    return finish_daily(conn, *make_daily(conn, keep, extra_dir, now), now)
+
+
+def make_daily(conn, keep, extra_dir, now):
+    """每日備份的檔案工作，不寫資料庫，可以在背景執行緒用唯讀連線做。保留份數不變（R10），只在備份前檢查空間。
+
+    回傳 (主要備份檔, 警告或 None)，要再交給 finish_daily() 記錄結果。
+    """
     need = backup_size(conn)
     low = check_space(daily_dir(conn), need, "電腦硬碟")
     path = make_backup(conn, daily_dir(conn), PREFIX_DAILY, now)
@@ -129,9 +137,12 @@ def run_daily(conn, keep=30, extra_dir="", now=None):
             rotate(target, keep)
         except OSError as e:
             extra_error = f"第二個備份位置無法寫入（{extra_dir}）：{e}"
+    return path, extra_error or low
+
+
+def finish_daily(conn, path, extra_error, now):
     set_setting(conn, "backup_last_at", clock.ts(now))
     set_setting(conn, "backup_last_file", str(path))
-    extra_error = extra_error or low
     set_setting(conn, "backup_last_error", extra_error or "")
     return path, extra_error
 

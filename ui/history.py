@@ -6,7 +6,6 @@
 ・PDF 用「最高管理員的登入密碼」加密；最高管理員登入過一次之前不匯出（不會留下未加密的總表），之後自動補做
 ・資料庫若是 simulation.db（模擬資料），則放在 history_simulation，避免和正式資料混在一起
 """
-from datetime import date
 from pathlib import Path
 
 from scs import audit, clock
@@ -57,22 +56,31 @@ def months_due(conn, today):
     return out
 
 
-def export_month(conn, year, month, folder, now=None, keys=None):
-    from scs.reports import data, render
+def _prepare(conn, year, month, folder, now):
+    """回傳 (檔案路徑, 工作內容, 加密金鑰)。"""
     from scs.services import report_lock
-    from ui.pdf import html_to_pdf
-    now = now or clock.now()
-    keys = keys or report_lock.keys(conn)
+    keys = report_lock.keys(conn)
     if not keys:
         raise ValueError("最高管理員還沒有登入過，還不能用最高管理員的密碼加密報表")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / month_filename(year, month)
+    return path, {"year": year, "month": month, "path": str(path), "generated_by": "系統自動匯出",
+                  "now": clock.ts(now)}, keys
+
+
+def _log(conn, year, month, path, now):
+    with transaction(conn):
+        audit.log(conn, None, "report.auto_export", after={"month": f"{year}-{month:02d}", "file": str(path)},
+                  summary=f"系統自動匯出 {year} 年 {month} 月總表", now=now)
+
+
+def export_month(conn, year, month, folder, now=None):
+    from ui.report_job import make_pdf
+    now = now or clock.now()
+    path, req, keys = _prepare(conn, year, month, folder, now)
     if not path.exists():
-        rep = data.monthly_report(conn, year, month, generated_by="系統自動匯出", now=now)
-        html_to_pdf(render.monthly_html(rep), str(path), landscape=True, keys=keys)
-        with transaction(conn):
-            audit.log(conn, None, "report.auto_export", after={"month": f"{year}-{month:02d}", "file": str(path)},
-                      summary=f"系統自動匯出 {year} 年 {month} 月總表", now=now)
+        make_pdf(conn, req, keys)
+        _log(conn, year, month, path, now)
     return path
 
 
@@ -81,11 +89,24 @@ def can_export(conn):
     return history_dir(conn) is not None and report_lock.is_set(conn)
 
 
-def export_one(conn, year, month, now=None):
-    """匯出一個月並記下進度（主視窗一次做一個月，中間讓畫面更新）。"""
-    path = export_month(conn, year, month, history_dir(conn), now)
-    set_setting(conn, "history_last_month", f"{year}-{month:02d}")
-    return path
+def start_one(conn, year, month, done, now=None):
+    """在背景匯出一個月並記下進度；完成後呼叫 done(錯誤訊息)，成功時是空字串。"""
+    from ui.report_job import MonthJob
+    now = now or clock.now()
+    path, req, keys = _prepare(conn, year, month, history_dir(conn), now)
+
+    def finished(error, made=True):
+        if not error:
+            if made:
+                _log(conn, year, month, path, now)
+            set_setting(conn, "history_last_month", f"{year}-{month:02d}")
+        done(error)
+    if path.exists():
+        finished("", made=False)
+        return
+    job = MonthJob(conn, req, keys)
+    job.done.connect(finished)
+    job.start()
 
 
 def export_due(conn, now=None):

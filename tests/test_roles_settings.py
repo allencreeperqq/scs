@@ -229,7 +229,8 @@ class TestNewScreens(RoleBase):
         names = [n for n, _ in w.pages]
         self.assertIn("設定", names)
         admin_page = dict(w.pages)["系統管理"]
-        self.assertEqual([admin_page.tabs.tabText(i) for i in range(admin_page.tabs.count())], ["教室與時段"])
+        self.assertEqual([admin_page.tabs.tabText(i) for i in range(admin_page.tabs.count())],
+                         ["職員密碼", "教室與時段"])
         sp = dict(w.pages)["設定"]
         sp.fields["font_size"].setValue(16)
         sp.save()

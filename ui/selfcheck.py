@@ -93,6 +93,30 @@ def run(out_path):
         return f"{len(raw) // 1024} KB"
     check("PDF 產生與加密", pdf)
 
+    def month_job():
+        """打包後的 SCS.exe 能不能再啟動自己、從標準輸入收到工作並產生月報。"""
+        from PySide6.QtCore import QEventLoop, QTimer
+        from scs import clock, pdfcrypt
+        from scs.services import report_lock
+        from ui.report_job import MonthJob
+        conn, path = conn_holder["conn"], tmp / "month.pdf"
+        now = clock.now()
+        job = MonthJob(conn, {"year": now.year, "month": now.month, "path": str(path), "generated_by": "自我檢查",
+                              "now": clock.ts(now)}, report_lock.keys(conn))
+        out, loop = [], QEventLoop()
+        job.done.connect(lambda e: (out.append(e), loop.quit()))
+        QTimer.singleShot(60_000, loop.quit)
+        job.start()
+        loop.exec()
+        if out != [""]:
+            raise RuntimeError(out[0] if out else "逾時")
+        if job.fallback:
+            raise RuntimeError("子程序沒有成功，改在主程式產生：" + job.fallback)
+        if not pdfcrypt.check_password(path.read_bytes(), "selfcheck-pass-1"):
+            raise RuntimeError("PDF 沒有正確加密")
+        return "另一個程序"
+    check("背景產生月報", month_job)
+
     def backup():
         from scs import backup as bk, backup_crypto
         conn = conn_holder["conn"]

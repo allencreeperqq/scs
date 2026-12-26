@@ -23,6 +23,7 @@ MANAGER_PERMS = frozenset({
     "teacher_archive", "attendance_revoke_completed", "extension_decide",
     "settings", "display_settings", "unlock", "room_manage", "course_manage", "payment_void",
     "report_password",
+    "staff_password_reset",    # v1.1.9：重設一般職員的密碼（管理員與最高管理員都可以）
 })
 # 只有最高管理員（root）：帳號、授權、稽核紀錄、退款核准（v1.1.8）
 ROOT_ONLY_PERMS = frozenset({"user_manage", "audit_view", "license_import", "backup_restore", "refund_decide"})
@@ -191,6 +192,31 @@ def _set_password_raw(conn, user_id, new_password):
     """直接設定密碼（呼叫端負責驗證身分與交易）。同時解除鎖定。"""
     conn.execute("UPDATE users SET password_hash = ?, failed_logins = 0, locked_until = NULL WHERE id = ?",
                  (hash_password(new_password), user_id))
+
+
+def list_staff(conn, session):
+    """可以重設密碼的帳號：一般職員（含停用的）。"""
+    require(session, "staff_password_reset")
+    return conn.execute("SELECT id, username, display_name, is_active, locked_until FROM users "
+                        "WHERE role = 'staff' ORDER BY id").fetchall()
+
+
+def reset_staff_password(conn, session, user_id, new_password, own_password, now=None):
+    """管理員以上幫一般職員重新設定密碼（職員忘記密碼時），同時解除登入鎖定。
+
+    只能用在職員帳號：管理員不能改其他管理員或最高管理員的密碼。要重新輸入操作者自己的密碼，並列入月報。
+    """
+    require(session, "staff_password_reset")
+    row = conn.execute("SELECT role, display_name FROM users WHERE id = ?", (user_id,)).fetchone()
+    if row is None:
+        raise ValidationError("找不到這個帳號")
+    if row["role"] != "staff":
+        raise PermissionDenied("只能重設一般職員的密碼")
+    reauthenticate(conn, session, own_password)
+    with transaction(conn):
+        _set_password_raw(conn, user_id, new_password)
+        audit.log(conn, session.user_id, "user.password_reset", "user", user_id,
+                  summary=f"重設職員密碼：{row['display_name']}", now=now)
 
 
 def change_password(conn, session, old_password, new_password, now=None):

@@ -5,6 +5,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow, QPushButton,
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+from shiboken6 import isValid
 
 from scs import auth, clock, guard
 from scs.services import payments, prefs as prefs_svc, review
@@ -22,7 +23,8 @@ from ui.settings_page import SettingsPage
 from ui.style import apply_prefs
 
 REVIEW_REMIND_MINUTES = 10
-ADMIN_TAB_PERMS = ("user_manage", "room_manage", "license_import", "audit_view", "backup_restore")
+ADMIN_TAB_PERMS = ("user_manage", "staff_password_reset", "room_manage", "license_import", "audit_view",
+                   "backup_restore")
 
 
 class LazyPages:
@@ -81,6 +83,11 @@ class ActivityFilter(QObject):
     def __init__(self):
         super().__init__()
         self.last = datetime.now()
+
+    def watch(self, window):
+        """監看這個視窗（QWindow）的滑鼠與鍵盤。同一個視窗重複掛上只算一次。"""
+        if window is not None:
+            window.installEventFilter(self)
 
     def eventFilter(self, obj, ev):
         if ev.type() in (QEvent.MouseButtonPress, QEvent.KeyPress, QEvent.Wheel):
@@ -178,7 +185,11 @@ class MainWindow(QMainWindow):
         from scs.services import report_lock
         report_lock.migrate_storage(conn)              # 舊的固定遮罩 → DPAPI（審查 S1、S2）
         self.security_warnings = self.security_check()
-        self.daily_backup()
+        self.backup_thread = None
+        self.backup_poll = QTimer(self)
+        self.backup_poll.setInterval(200)
+        self.backup_poll.timeout.connect(self.finish_backup)
+        QTimer.singleShot(500, self, self.daily_backup)  # 視窗先出現再備份
         QTimer.singleShot(1500, self.export_history)    # 視窗先出現，總表 PDF 之後一個月一個月慢慢做
         self.fetcher = RevocationFetcher(conn, self)
         self.fetcher.updated.connect(self.on_license_fetched)
@@ -228,6 +239,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, ev):
         from scs import anchor
+        self.finish_backup(wait=True)            # 備份還沒做完就關程式：等它做完，不留下半份
         try:
             anchor.save(self.conn)
         except Exception:               # noqa: BLE001
@@ -267,6 +279,8 @@ class MainWindow(QMainWindow):
                 self.pages.page(i).select_tab(tab)
 
     def showEvent(self, ev):
+        from ui.util import fit_window
+        fit_window(self)                          # 視窗比螢幕大（小筆電、螢幕縮放）時縮到螢幕裡
         super().showEvent(ev)
         if self.translucent and not self.glass_ok:
             from ui import glass
@@ -382,23 +396,63 @@ class MainWindow(QMainWindow):
                 self.review_snoozed_until = now + timedelta(minutes=REVIEW_REMIND_MINUTES)
 
     def daily_backup(self, now=None):
-        """每天自動備份資料庫；失敗只提醒，不影響使用。"""
+        """每天自動備份資料庫；失敗只提醒，不影響使用。
+
+        v1.1.9：複製與檢查檔案在背景執行緒做（用自己的唯讀連線），開程式不用等；結果由主執行緒寫回。
+        """
+        import threading
         from scs import backup
         try:
-            if backup.daily_due(self.conn, now):
-                _, extra_err = backup.run_daily(self.conn, self.prefs["backup_keep"], self.prefs["backup_extra_dir"], now)
-                if extra_err:
-                    self.banner.setVisible(True)
-                    self.banner.setText("⚠ " + extra_err)
+            if self.backup_thread is not None or not backup.daily_due(self.conn, now):
+                return
+            path, keep, extra = backup.db_path(self.conn), self.prefs["backup_keep"], self.prefs["backup_extra_dir"]
         except Exception as e:  # noqa: BLE001
-            self.banner.setVisible(True)
-            self.banner.setText(f"⚠ 自動備份失敗：{e}")
+            self.show_banner(f"⚠ 自動備份失敗：{e}")
+            return
+        now = now or clock.now()
+        result = {}
+
+        def work():
+            from ui.report_job import open_readonly
+            try:
+                src = open_readonly(path)
+                try:
+                    result["ok"] = backup.make_daily(src, keep, extra, now)
+                finally:
+                    src.close()
+            except Exception as e:  # noqa: BLE001 — 失敗原因帶回主執行緒顯示
+                result["error"] = e
+        self.backup_result, self.backup_now = result, now
+        self.backup_thread = threading.Thread(target=work, name="daily-backup")
+        self.backup_thread.start()
+        self.backup_poll.start()
+
+    def finish_backup(self, wait=False):
+        """背景備份做完了：寫回狀態並顯示警告。wait=True（關閉程式時）會等它做完。"""
+        from scs import backup
+        t = self.backup_thread
+        if t is None or (t.is_alive() and not wait):
+            return
+        t.join()
+        self.backup_poll.stop()
+        self.backup_thread = None
+        try:
+            if "error" in self.backup_result:
+                raise self.backup_result["error"]
+            _, extra_err = backup.finish_daily(self.conn, *self.backup_result["ok"], self.backup_now)
+            if extra_err:
+                self.show_banner("⚠ " + extra_err)
+        except Exception as e:  # noqa: BLE001
+            self.show_banner(f"⚠ 自動備份失敗：{e}")
+
+    def show_banner(self, text):
+        self.banner.setVisible(True)
+        self.banner.setText(text)
 
     def export_history(self, now=None):
         """每月自動匯出總表到 history 資料夾；失敗只記錄，不影響使用。
 
-        v1.1.4：不在開程式時一次做完（3 年資料一份要 12 秒，畫面會「沒有回應」）。
-        視窗出現後才開始，一次只做一個月，做完一個月先讓畫面喘口氣再做下一個；左下角顯示進度。
+        視窗出現後才開始，一次只做一個月，左下角顯示進度。v1.1.9：在另一個程序產生，畫面不會停住。
         """
         from ui import history
         if self.history_busy:
@@ -410,29 +464,36 @@ class MainWindow(QMainWindow):
             y, m = due[0]
             self.history_busy = True
             self.set_progress(f"正在產生 {y} 年 {m} 月總表…（剩 {len(due)} 個月）")
-            QApplication.processEvents()
-            history.export_one(self.conn, y, m, now)
-        except Exception as e:      # noqa: BLE001 — 匯出失敗不能讓程式停住
-            import sqlite3
-            import traceback
+
+            def done(error):
+                if not isValid(self):                           # 程式正在結束
+                    return
+                if error:
+                    self.history_failed(error, error)
+                    return
+                self.history_busy = False
+                self.set_progress("")
+                if len(due) > 1:
+                    QTimer.singleShot(300, self, lambda: self.export_history(now))
+            history.start_one(self.conn, y, m, done, now)
+        except sqlite3.ProgrammingError:                        # 資料庫已關閉（程式正在結束）
             self.history_busy = False
-            self.set_progress("")
-            if isinstance(e, sqlite3.ProgrammingError):     # 資料庫已關閉（程式正在結束）
-                return
-            try:
-                path = history.db_path(self.conn)
-                if path:
-                    from scs import errlog
-                    errlog.write(path.parent / "error.log", "自動匯出總表失敗", traceback.format_exc())
-            except Exception:       # noqa: BLE001
-                pass
-            self.banner.setVisible(True)
-            self.banner.setText(f"⚠ 自動匯出上個月總表失敗：{e}（詳見 error.log）")
-            return
+        except Exception as e:      # noqa: BLE001 — 匯出失敗不能讓程式停住
+            import traceback
+            self.history_failed(e, traceback.format_exc())
+
+    def history_failed(self, error, detail):
+        from ui import history
         self.history_busy = False
         self.set_progress("")
-        if len(due) > 1:
-            QTimer.singleShot(300, lambda: self.export_history(now))
+        try:
+            path = history.db_path(self.conn)
+            if path:
+                from scs import errlog
+                errlog.write(path.parent / "error.log", "自動匯出總表失敗", detail)
+        except Exception:       # noqa: BLE001
+            pass
+        self.show_banner(f"⚠ 自動匯出上個月總表失敗：{error}（詳見 error.log）")
 
     def set_progress(self, text):
         self.progress.setText(text)

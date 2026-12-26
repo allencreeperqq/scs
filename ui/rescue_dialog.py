@@ -1,11 +1,12 @@
 """顯示最高管理員救援碼（只顯示這一次），以及「從舊版升級還沒有救援碼」時補發。"""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from scs import rescue
+from ui.util import Dialog
 
 
-class RescueCodeDialog(QDialog):
+class RescueCodeDialog(Dialog):
     def __init__(self, code, parent=None, reason=None):
         super().__init__(parent)
         self.setWindowTitle("最高管理員救援碼")

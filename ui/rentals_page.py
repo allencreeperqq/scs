@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 
 from PySide6.QtCore import QDate, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QInputDialog,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDateEdit, QFormLayout, QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QPushButton, QRadioButton, QSpinBox, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
@@ -10,11 +10,12 @@ from scs import clock
 from scs.services import lessons, people, rentals
 from ui import alerts
 from ui.people_pages import table
+from ui.util import Dialog
 
 ATT_COLORS = {None: "#fff1c9", 1: "#d6f2de", 0: "#fbdada"}
 
 
-class RentalDialog(QDialog):
+class RentalDialog(Dialog):
     """新增（rental=None）或檢視／修改一筆租借。"""
 
     def __init__(self, conn, session, rental=None, day=None, slot=None, room_id=None, parent=None):
@@ -276,7 +277,7 @@ class RentalsPage(QWidget):
 
 def open_rentals_dialog(conn, get_session, parent=None, day=None):
     """團室租借清單（從日曆上方「租借清單」或首頁開啟）。"""
-    dlg = QDialog(parent)
+    dlg = Dialog(parent)
     dlg.setWindowTitle("團室租借清單")
     lay = QVBoxLayout(dlg)
     page = RentalsPage(conn, get_session)
