@@ -75,34 +75,45 @@ def find_conflicts(conn, enrollment_id, lesson_date, start_time, room_id, teache
         reasons.append("老師資料已失效")
     elif not conn.execute("SELECT 1 FROM teacher_courses WHERE teacher_id = ? AND course_type_id = ?",
                           (teacher_id, en["course_type_id"])).fetchone():
-        reasons.append(f"{t['name']} 沒有教授 {course_label(conn, en['course_type_id'])}")
-    elif conn.execute(f"SELECT 1 FROM lessons WHERE teacher_id = ? AND lesson_date = ? AND start_time = ? "
-                      f"AND status IN ({occ}) AND id != ?", (teacher_id, d, start_time, ignore)).fetchone():
-        reasons.append(f"{t['name']} 在 {d} {start_time} 已有其他課")
+        reasons.append(f"{t['name']} 沒有教授 {course_label(conn, en['course_type_id'])}"
+                       "（請換老師，或到「老師」頁幫這位老師加上這門課）")
+    else:
+        busy = conn.execute(f"SELECT id FROM lessons WHERE teacher_id = ? AND lesson_date = ? AND start_time = ? "
+                            f"AND status IN ({occ}) AND id != ?", (teacher_id, d, start_time, ignore)).fetchone()
+        if busy:
+            reasons.append(f"{t['name']} 在 {d} {start_time} 已有其他課：{_what(conn, busy['id'])}")
 
-    if conn.execute(f"SELECT 1 FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "
-                    f"WHERE e.student_id = ? AND l.lesson_date = ? AND l.start_time = ? AND l.status IN ({occ}) "
-                    f"AND l.id != ?", (en["student_id"], d, start_time, ignore)).fetchone():
-        reasons.append(f"{en['student']} 在 {d} {start_time} 已有其他課")
+    busy = conn.execute(f"SELECT l.id FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "
+                        f"WHERE e.student_id = ? AND l.lesson_date = ? AND l.start_time = ? AND l.status IN ({occ}) "
+                        f"AND l.id != ?", (en["student_id"], d, start_time, ignore)).fetchone()
+    if busy:
+        reasons.append(f"{en['student']} 在 {d} {start_time} 已有其他課：{_what(conn, busy['id'])}")
 
-    reasons += _room_reasons(conn, en["course_type_id"], room_id, d, start_time, ignore)
+    if room_id is not None:            # None：只檢查老師和學生（排課視窗還沒選教室時）
+        reasons += _room_reasons(conn, room_id, d, start_time, ignore)
     return reasons
 
 
-def _room_reasons(conn, course_type_id, room_id, d, start_time, ignore=-1):
+def _what(conn, lesson_id):
+    """「王小明（電吉他1級 EG1，陳老師，A 教室）」：說明是被哪一堂課占用。"""
+    r = conn.execute("SELECT s.name AS student, t.name AS teacher, r.name AS room, e.course_type_id FROM lessons l "
+                     "JOIN enrollments e ON e.id = l.enrollment_id JOIN students s ON s.id = e.student_id "
+                     "JOIN teachers t ON t.id = l.teacher_id JOIN rooms r ON r.id = l.room_id WHERE l.id = ?",
+                     (lesson_id,)).fetchone()
+    return f"{r['student']}（{course_label(conn, r['course_type_id'])}，{r['teacher']}，{r['room']}）"
+
+
+def _room_reasons(conn, room_id, d, start_time, ignore=-1):
+    """教室不能用的原因。設備標籤只是說明，不限制排課（v1.1.10）。"""
     room = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
     if room is None or not room["is_active"]:
         return ["教室不存在或已停用"]
     out = []
-    need_tag = conn.execute("SELECT i.required_tag FROM course_types c JOIN instruments i "
-                            "ON i.id = c.instrument_id WHERE c.id = ?", (course_type_id,)).fetchone()[0]
-    tags = {x.strip() for x in room["equipment_tags"].split(",") if x.strip()}
-    if need_tag and need_tag not in tags:
-        out.append(f"教室 {room['name']} 沒有 {course_label(conn, course_type_id)} 需要的設備")
     occ = ",".join(f"'{s}'" for s in OCCUPYING)
-    if conn.execute(f"SELECT 1 FROM lessons WHERE room_id = ? AND lesson_date = ? AND start_time = ? "
-                    f"AND status IN ({occ}) AND id != ?", (room_id, d, start_time, ignore)).fetchone():
-        out.append(f"教室 {room['name']} 在 {d} {start_time} 已被使用")
+    busy = conn.execute(f"SELECT id FROM lessons WHERE room_id = ? AND lesson_date = ? AND start_time = ? "
+                        f"AND status IN ({occ}) AND id != ?", (room_id, d, start_time, ignore)).fetchone()
+    if busy:
+        out.append(f"教室 {room['name']} 在 {d} {start_time} 已被使用：{_what(conn, busy['id'])}")
     if room["kind"] == "band":
         from .rentals import booked_slots
         rent = booked_slots(conn, room_id, d).get(start_time)
@@ -111,13 +122,12 @@ def _room_reasons(conn, course_type_id, room_id, d, start_time, ignore=-1):
     return out
 
 
-def unavailable_room_reasons(conn, enrollment_id, lesson_date, start_time, ignore_lesson_id=None):
+def unavailable_room_reasons(conn, lesson_date, start_time, ignore_lesson_id=None):
     """每間「不能用」的教室及原因，給排課畫面解釋為什麼沒有教室可選。"""
-    ct = conn.execute("SELECT course_type_id FROM enrollments WHERE id = ?", (enrollment_id,)).fetchone()[0]
     d = clock.parse_date(lesson_date).isoformat()
     out = []
     for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY kind = 'band', name"):
-        reasons = _room_reasons(conn, ct, r["id"], d, start_time, ignore_lesson_id or -1)
+        reasons = _room_reasons(conn, r["id"], d, start_time, ignore_lesson_id or -1)
         if reasons:
             out += reasons
     return out
@@ -128,18 +138,21 @@ def room_count(conn):
 
 
 def available_rooms(conn, enrollment_id, lesson_date, start_time, ignore_lesson_id=None):
-    """建議可用教室：設備符合且該時段空著。"""
-    ct = conn.execute("SELECT course_type_id FROM enrollments WHERE id = ?", (enrollment_id,)).fetchone()[0]
+    """該時段空著的教室。設備不限制排課（v1.1.10），只把有相關設備的排在前面當作預設。"""
+    tag = conn.execute("SELECT i.required_tag FROM enrollments e JOIN course_types c ON c.id = e.course_type_id "
+                       "JOIN instruments i ON i.id = c.instrument_id WHERE e.id = ?", (enrollment_id,)).fetchone()[0]
     d = clock.parse_date(lesson_date).isoformat()
-    return [r for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY kind = 'band', name")
-            if not _room_reasons(conn, ct, r["id"], d, start_time, ignore_lesson_id or -1)]
+    free = [r for r in conn.execute("SELECT * FROM rooms WHERE is_active = 1 ORDER BY kind = 'band', name").fetchall()
+            if not _room_reasons(conn, r["id"], d, start_time, ignore_lesson_id or -1)]
+    return sorted(free, key=lambda r: bool(tag) and tag not in r["equipment_tags"].split(","))
 
 
 # ---------- 排課 ----------
 
 def schedule_lesson(conn, session, enrollment_id, lesson_date, start_time, room_id, teacher_id=None,
-                    makeup_of=None, now=None, reason=None):
-    """reason：安排調課（makeup_of）時必填的調課原因，寫進紀錄與月報摘要。"""
+                    makeup_of=None, now=None, reason=None, batch=()):
+    """batch：整批排課時，同一批已經排進去的課堂 id（只用來說明原因）。
+    reason：安排調課（makeup_of）時必填的調課原因，寫進紀錄與月報摘要。"""
     now = begin(conn, session, "schedule", now)
     if makeup_of:
         reason = need(reason, "請填寫調課原因")
@@ -150,11 +163,11 @@ def schedule_lesson(conn, session, enrollment_id, lesson_date, start_time, room_
 
     with transaction(conn):            # 檢查與寫入在同一個交易，避免同時排進同一個時段
         return _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, teacher_id, makeup_of, now,
-                                reason)
+                                reason, batch)
 
 
 def _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, teacher_id, makeup_of, now,
-                     reason=None):
+                     reason=None, batch=()):
     reasons = find_conflicts(conn, enrollment_id, d, start_time, room_id, teacher_id)
     if makeup_of:
         orig = row_or_error(conn, "SELECT * FROM lessons WHERE id = ?", (makeup_of,), "找不到原課堂")
@@ -165,14 +178,12 @@ def _schedule_locked(conn, session, en, enrollment_id, d, start_time, room_id, t
             raise ValidationError("這堂課已經安排過調課")
         payment_id = orig["payment_id"]
         b = payments.balance(conn, payment_id, d)
-        if d > b.valid_until:
-            reasons.append(f"調課日期超過該筆繳費的到期日 {b.valid_until.isoformat()}（請假不延長期限）")
-        elif b.unscheduled <= 0:
-            reasons.append("該筆繳費已沒有可排的堂數")
+        if d > b.valid_until or b.unscheduled <= 0:
+            reasons += payments.why_no_credit(conn, enrollment_id, d, payment_id)[0]
     else:
         payment_id = payments.pick_payment_for(conn, enrollment_id, d)
         if payment_id is None:
-            reasons.append("沒有可用的堂數：未繳費、堂數已排滿，或上課日超過到期日")
+            reasons += payments.why_no_credit(conn, enrollment_id, d, batch=batch)[0]
     if reasons:
         raise ConflictError(reasons)
 
@@ -202,7 +213,8 @@ def schedule_weekly(conn, session, enrollment_id, first_date, start_time, room_i
         for i in range(count):
             d = d0 + timedelta(weeks=i)
             try:
-                ids.append(schedule_lesson(conn, session, enrollment_id, d, start_time, room_id, now=now))
+                ids.append(schedule_lesson(conn, session, enrollment_id, d, start_time, room_id, now=now,
+                                           batch=tuple(ids)))
             except ConflictError as e:
                 problems += [f"{d.isoformat()}：{x}" for x in e.reasons]
         if problems:
@@ -220,6 +232,12 @@ def _place(conn, date_s, time_s, room_id, teacher_id):
     room = conn.execute("SELECT name FROM rooms WHERE id = ?", (room_id,)).fetchone()
     teacher = conn.execute("SELECT name FROM teachers WHERE id = ?", (teacher_id,)).fetchone()
     return f"{date_s} {time_s} {room[0] if room else ''} {teacher[0] if teacher else ''}"
+
+
+def past_expiry(d, until):
+    d = clock.parse_date(d)
+    return (f"超過到期日：這堂課的繳費到期日是 {until.isoformat()}，{d.isoformat()} 晚了 {(d - until).days} 天"
+            "（需要的話可以申請延長時間，核准後再排）")
 
 
 def reschedule_lesson(conn, session, lesson_id, lesson_date=None, start_time=None, room_id=None,
@@ -241,7 +259,7 @@ def reschedule_lesson(conn, session, lesson_id, lesson_date=None, start_time=Non
                                  new["teacher_id"], ignore_lesson_id=lesson_id)
         until = payments.valid_until(conn, les["payment_id"])
         if clock.parse_date(new["lesson_date"]) > until:
-            reasons.append(f"新日期超過該筆繳費的到期日 {until.isoformat()}")
+            reasons.append(past_expiry(new["lesson_date"], until))
         if reasons:
             raise ConflictError(reasons)
         if all(new[k] == les[k] for k in new):
@@ -284,7 +302,7 @@ def preview_move(conn, lesson_id, lesson_date, start_time, room_id, teacher_id, 
                               ignore_lesson_id=lesson_id)
     until = payments.valid_until(conn, les["payment_id"])
     if clock.parse_date(d) > until:
-        reasons.append(f"超過這筆繳費的到期日 {until.isoformat()}")
+        reasons.append(past_expiry(d, until))
     return {"target": target, "reasons": reasons, "note": note}
 
 

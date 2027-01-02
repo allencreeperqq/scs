@@ -330,6 +330,68 @@ def pick_payment_for(conn, enrollment_id, lesson_date):
     return min(candidates)[2] if candidates else None
 
 
+MAX_LISTED = 6      # 原因裡最多列出幾堂已排的課
+
+
+def why_no_credit(conn, enrollment_id, lesson_date, payment_id=None, batch=()):
+    """這一天為什麼沒有堂數可以排（v1.1.10）：回傳 (原因清單, 可以申請延長的繳費 id 或 None)。
+
+    payment_id：調課時只看原本那一筆繳費。batch：這次整批排課裡已經排進去的課堂 id（還沒存檔），不列成「已排的課」。
+    """
+    d = clock.parse_date(lesson_date)
+    who = conn.execute("SELECT s.name FROM enrollments e JOIN students s ON s.id = e.student_id WHERE e.id = ?",
+                       (enrollment_id,)).fetchone()[0]
+    sql, params = "p.enrollment_id = ? AND p.voided_at IS NULL", (enrollment_id,)
+    if payment_id is not None:
+        sql, params = "p.id = ?", (payment_id,)
+    info = {r["id"]: r for r in conn.execute(f"SELECT p.* FROM payments p WHERE {sql}", params)}
+    if not info:
+        return [f"{who} 的這門課還沒有繳費紀錄，請先到「學生」頁登記繳費"], None
+    used_up, full, early, expired = [], [], [], []
+    for _, b in balances(conn, d, sql, params):
+        p = info[b.payment_id]
+        left = b.total - b.consumed
+        if left <= 0:
+            used_up.append((b, p))
+        elif left - b.scheduled <= 0:
+            full.append((b, p, left))
+        elif date.fromisoformat(p["paid_on"]) > d:
+            early.append((b, p, left - b.scheduled))
+        elif d > b.valid_until:
+            expired.append((b, p, left - b.scheduled))
+    out, extend = [], None
+    if expired:                       # 只說最晚到期的那一筆；更早的早就作廢了，列出來只會混淆
+        b, p, n = max(expired, key=lambda x: (x[0].valid_until, x[0].payment_id))
+        out.append(f"超過到期日：{describe(p)}（{p['paid_on']} 繳費）還有 {n} 堂沒排，但到期日是 "
+                   f"{b.valid_until.isoformat()}，{d.isoformat()} 晚了 {(d - b.valid_until).days} 天")
+        extend = b.payment_id
+    for b, p, n in early:
+        out.append(f"上課日早於繳費日：{describe(p)}是 {p['paid_on']} 繳的，只能排那天以後的課")
+    for b, p, left in full:
+        rows = [r for r in conn.execute("SELECT id, lesson_date, start_time FROM lessons WHERE payment_id = ? AND "
+                                        "status = 'scheduled' ORDER BY lesson_date, start_time", (b.payment_id,))]
+        old = [f"{r['lesson_date'][5:].replace('-', '/')} {r['start_time']}" for r in rows if r["id"] not in batch]
+        mine = len(rows) - len(old)
+        text = f"堂數已排滿：{describe(p)}剩下的 {left} 堂都排好了"
+        if old:
+            text += f"（{'、'.join(old[:MAX_LISTED])}" + (f"…共 {len(old)} 堂" if len(old) > MAX_LISTED else "") + "）"
+        if mine:
+            text += f"，其中 {mine} 堂是這次要排的" if old else "（都是這次要排的）"
+        if d > b.valid_until:
+            text += f"；到期日是 {b.valid_until.isoformat()}，這天也已經超過"
+        elif old:
+            text += "；要改到這天，請點開其中一堂按「調整時間／教室」"
+        out.append(text)
+    if not out:
+        b, p = max(used_up, key=lambda x: (x[0].valid_until, x[0].payment_id))
+        if p["refunded_at"]:
+            out.append(f"{who} 的這門課已經退款，沒有堂數可以用")
+        else:
+            out.append(f"堂數已用完：最近一筆繳費（{p['paid_on']}，{describe(p)}）已上 {b.completed} 堂、"
+                       f"缺席扣 {b.absent} 堂，請先登記繳費")
+    return out, extend
+
+
 def log_expired_payments(conn, now=None):
     """每日維護：把剛到期、有作廢堂數的繳費寫入月度摘要（每筆只寫一次）。
 

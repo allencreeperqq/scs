@@ -1,12 +1,13 @@
 """新增課堂／調課／安排請假後的調課。"""
 from datetime import date
 
-from PySide6.QtCore import QDate
+from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (QComboBox, QDateEdit, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSpinBox, QVBoxLayout)
 
 from scs.errors import SCSError
-from scs.services import lessons, payments, people
+from scs import clock
+from scs.services import leave, lessons, payments, people
 from ui import alerts
 from ui.util import Dialog
 
@@ -21,7 +22,10 @@ class ScheduleDialog(Dialog):
     def __init__(self, conn, session, mode="new", lesson=None, day=None, slot=None, parent=None, room_id=None):
         super().__init__(parent)
         self.conn, self.session, self.mode, self.lesson = conn, session, mode, lesson
-        self.preferred_room = room_id      # 日檢視雙擊某教室欄時預先選好該教室
+        # 日檢視雙擊某教室欄時預先選好該教室；調整既有的課時預設留在原本的教室
+        self.preferred_room = room_id if room_id is not None else (lesson["room_id"] if lesson is not None else None)
+        self.chosen_room = None
+        self.extend_payment = None
         self.result_lesson_id = None
         self.setWindowTitle({"new": "新增課堂", "edit": "調整課堂", "makeup": "安排調課"}[mode])
         self.setMinimumWidth(520)
@@ -54,7 +58,8 @@ class ScheduleDialog(Dialog):
         if mode == "edit":
             form.addRow("老師", self.teacher)
         self.room = QComboBox()
-        form.addRow("教室（只列出可用的）", self.room)
+        self.room.activated.connect(lambda _i: setattr(self, "chosen_room", self.room.currentData()))
+        form.addRow("教室（只列出空的）", self.room)
         self.repeat = QSpinBox()
         self.repeat.setRange(1, 24)
         self.repeat.setSuffix(" 週")
@@ -66,6 +71,11 @@ class ScheduleDialog(Dialog):
         self.info.setObjectName("muted")
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
+        self.extend_btn = QPushButton("申請延長時間…")
+        self.extend_btn.setToolTip("送出後由管理員以上在首頁核准，核准後就能排到新的到期日")
+        self.extend_btn.clicked.connect(self.ask_extend)
+        self.extend_btn.setVisible(False)
+        lay.addWidget(self.extend_btn, 0, Qt.AlignLeft)
         row = QHBoxLayout()
         row.addStretch()
         cancel = QPushButton("取消")
@@ -79,7 +89,8 @@ class ScheduleDialog(Dialog):
         from ui.util import enter_confirms
         enter_confirms(ok, cancel)
 
-        for sig in (self.date.dateChanged, self.slot.currentIndexChanged, self.enrollment.currentIndexChanged):
+        for sig in (self.date.dateChanged, self.slot.currentIndexChanged, self.enrollment.currentIndexChanged,
+                    self.teacher.currentIndexChanged):
             sig.connect(self.refresh)
         if mode == "new":
             self.load_enrollments()   # 必須在所有欄位建立後才載入（會呼叫 refresh）
@@ -106,39 +117,78 @@ class ScheduleDialog(Dialog):
 
     def refresh(self):
         eid = self.enrollment_id()
+        self.extend_btn.setVisible(False)
         self.room.clear()
         if eid is None:
             self.info.setText("找不到符合的學生報名資料（請先到「學生」頁建立報名與繳費）")
             return
         ignore = self.lesson["id"] if self.mode == "edit" else None
-        for r in lessons.available_rooms(self.conn, eid, self.day(), self.start_time(), ignore_lesson_id=ignore):
-            self.room.addItem(f"{r['name']}（{r['equipment_tags'] or '一般'}）", r["id"])
-        if self.preferred_room is not None and self.room.findData(self.preferred_room) >= 0:
-            self.room.setCurrentIndex(self.room.findData(self.preferred_room))
         if self.mode == "edit" and self.teacher.count() == 0:
+            self.teacher.blockSignals(True)
             for t in people.teachers_for_course(self.conn, self.lesson["course_type_id"]):
                 self.teacher.addItem(t["name"], t["id"])
             self.teacher.setCurrentIndex(max(0, self.teacher.findData(self.lesson["teacher_id"])))
-        if self.room.count() == 0:
-            if lessons.room_count(self.conn) == 0:
-                self.info.setText("⚠ 系統裡還沒有任何教室。請管理員以上到「系統管理 → 教室與時段」新增教室後再排課。")
-            else:
-                why = lessons.unavailable_room_reasons(self.conn, eid, self.day(), self.start_time(), ignore)
-                self.info.setText("⚠ 這個時段沒有可用的教室，請換時段：\n" + "\n".join("・" + w for w in why))
+            self.teacher.blockSignals(False)
+        for r in lessons.available_rooms(self.conn, eid, self.day(), self.start_time(), ignore_lesson_id=ignore):
+            self.room.addItem(f"{r['name']}（{people.equipment_text(r['equipment_tags']) or '一般'}）", r["id"])
+        for want in (self.chosen_room, self.preferred_room):      # 自己選過的教室還空著就不要跳掉
+            if want is not None and self.room.findData(want) >= 0:
+                self.room.setCurrentIndex(self.room.findData(want))
+                break
+        problems = self.problems(eid, ignore)
+        if problems:
+            self.info.setText("⚠ 現在不能排，原因：\n" + "\n".join("・" + p for p in problems))
             return
         pid = (self.lesson["payment_id"] if self.mode != "new"
                else payments.pick_payment_for(self.conn, eid, self.day()))
-        if pid is None:
-            self.info.setText("⚠ 這天沒有可用堂數：可能尚未繳費、堂數已排滿，或已超過到期日。")
-            return
         b = payments.balance(self.conn, pid, self.day())
         self.info.setText(f"此筆繳費：剩餘 {b.remaining} 堂，其中尚未排課 {b.unscheduled} 堂，"
                           f"到期日 {b.valid_until.isoformat()}（到期日後不能排課）")
 
+    def problems(self, eid, ignore):
+        """這個日期、時段不能排的全部原因（v1.1.10：按儲存之前就先列出來）；超過到期日時顯示申請延長的按鈕。"""
+        d, t = self.day(), self.start_time()
+        teacher = self.teacher.currentData() if self.mode == "edit" else None
+        out = lessons.find_conflicts(self.conn, eid, d, t, None, teacher, ignore_lesson_id=ignore)
+        if self.room.count() == 0:
+            if lessons.room_count(self.conn) == 0:
+                out.append("系統裡還沒有任何教室，請管理員以上到「系統管理 → 教室與時段」新增教室")
+            else:
+                out.append("這個時段所有教室都被使用了，請換時段")
+                out += [x.replace(f" 在 {d.isoformat()} {t}", "")      # 每間一行，日期時段上面已經有了
+                        for x in lessons.unavailable_room_reasons(self.conn, d, t, ignore)]
+        why, self.extend_payment = self.credit_problems(eid, d)
+        out += why
+        if self.extend_payment is not None:
+            no = leave.why_cannot_extend(self.conn, self.extend_payment, clock.now().date())
+            if no is None:
+                self.extend_btn.setVisible(True)
+            else:
+                out.append(no)
+        return out
+
+    def credit_problems(self, eid, d):
+        if self.mode == "new":
+            if payments.pick_payment_for(self.conn, eid, d) is not None:
+                return [], None
+            return payments.why_no_credit(self.conn, eid, d)
+        pid = self.lesson["payment_id"]
+        b = payments.balance(self.conn, pid, d)
+        if self.mode == "makeup":
+            return ([], None) if b.unscheduled > 0 else payments.why_no_credit(self.conn, eid, d, pid)
+        if d <= b.valid_until:                     # 調整既有的課：堂數已經算在裡面，只看到期日
+            return [], None
+        return [lessons.past_expiry(d, b.valid_until)], pid
+
+    def ask_extend(self):
+        from ui.extension_dialog import ask_extension
+        if ask_extension(self, self.conn, self.session, self.extend_payment):
+            self.refresh()
+
     # ----- 儲存 -----
     def save(self):
         if self.room.count() == 0:
-            alerts.error(self, self.info.text().lstrip("⚠ "))
+            alerts.error(self, self.info.text().removeprefix("⚠ "))
             return
         d, t, room = self.day(), self.start_time(), self.room.currentData()
         desc = f"{d.isoformat()} {t}–{lessons.slot_end(t)}，{self.room.currentText()}"

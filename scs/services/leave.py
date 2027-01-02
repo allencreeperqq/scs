@@ -64,6 +64,24 @@ EXTENSION_REASONS = ("學生生病／受傷", "學生出國／遠行", "家庭�
 EXTENSION_GRACE_DAYS = 30     # 到期後 30 天內仍可申請（核准後作廢的堂數恢復）
 
 
+def why_cannot_extend(conn, payment_id, today):
+    """這筆繳費現在不能申請延長的原因；可以申請回傳 None。"""
+    p = row_or_error(conn, "SELECT * FROM payments WHERE id = ?", (payment_id,), "找不到繳費紀錄")
+    if p["voided_at"]:
+        return "這筆繳費已經沖銷，不能申請延長"
+    if p["refunded_at"]:
+        return "這筆繳費已經退款，不能申請延長"
+    b = payments.balance(conn, payment_id, today)
+    if b.total - b.consumed <= 0:
+        return "這筆繳費的堂數已經用完，不需要延長"
+    if (today - b.valid_until).days > EXTENSION_GRACE_DAYS:
+        return f"這筆繳費已經到期超過 {EXTENSION_GRACE_DAYS} 天，不能再申請延長"
+    if conn.execute("SELECT 1 FROM payment_extensions WHERE payment_id = ? AND status = 'pending'",
+                    (payment_id,)).fetchone():
+        return "這筆繳費已經有一筆延長申請在等待核准"
+    return None
+
+
 def request_extension(conn, session, payment_id, category, detail="", now=None, days=DEFAULT_EXTENSION_DAYS):
     """申請延長某筆繳費的到期日（v1.1.0）：選擇原因（選「其他」必須填寫說明），
     待管理員以上核准；核准後可以再申請，次數不限。同一筆繳費同時只能有一筆待核准的申請。
@@ -78,20 +96,9 @@ def request_extension(conn, session, payment_id, category, detail="", now=None, 
     if category == "其他" and not detail:
         raise ValidationError("原因選「其他」時，請填寫說明")
     reason = category + (f"：{detail}" if detail else "")
-    p = row_or_error(conn, "SELECT p.*, s.name AS student FROM payments p JOIN enrollments e ON e.id = p.enrollment_id "
-                     "JOIN students s ON s.id = e.student_id WHERE p.id = ?", (payment_id,), "找不到繳費紀錄")
-    if p["voided_at"]:
-        raise ValidationError("這筆繳費已經沖銷，不能申請延長")
-    if p["refunded_at"]:
-        raise ValidationError("這筆繳費已經退款，不能申請延長")
-    b = payments.balance(conn, payment_id, now.date())
-    if b.total - b.consumed <= 0:
-        raise ValidationError("這筆繳費的堂數已經用完，不需要延長")
-    if (now.date() - b.valid_until).days > EXTENSION_GRACE_DAYS:
-        raise ValidationError(f"這筆繳費已經到期超過 {EXTENSION_GRACE_DAYS} 天，不能再申請延長")
-    if conn.execute("SELECT 1 FROM payment_extensions WHERE payment_id = ? AND status = 'pending'",
-                    (payment_id,)).fetchone():
-        raise ValidationError("這筆繳費已經有一筆延長申請在等待核准")
+    why = why_cannot_extend(conn, payment_id, now.date())
+    if why:
+        raise ValidationError(why)
     with transaction(conn):
         cur = conn.execute(
             "INSERT INTO payment_extensions(payment_id, leave_request_id, days, reason, requested_by, requested_at)"

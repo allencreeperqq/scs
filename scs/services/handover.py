@@ -32,6 +32,13 @@ def _category(category):
     return category
 
 
+def _content(content):
+    content = need(content, "請輸入交接內容")
+    if len(content) > MAX_LEN:
+        raise ValidationError(f"內容太長（最多 {MAX_LEN} 字）")
+    return content
+
+
 def _assignee(conn, assignee_id):
     if assignee_id is None:
         return None
@@ -52,9 +59,7 @@ def assignable_users(conn):
 def add_note(conn, session, content, category="other", assignee_id=None, now=None):
     require(session, "handover")
     now = now or clock.now()
-    content = need(content, "請輸入交接內容")
-    if len(content) > MAX_LEN:
-        raise ValidationError(f"內容太長（最多 {MAX_LEN} 字）")
+    content = _content(content)
     category = _category(category)
     assignee_id = _assignee(conn, assignee_id)
     with transaction(conn):
@@ -70,20 +75,32 @@ def _open_note(conn, note_id):
                         "找不到這筆交接事項")
 
 
-def update_note(conn, session, note_id, category=None, assignee_id=..., now=None):
-    """改分類或負責人（assignee_id=None 表示改成不指定；不傳表示不變）。"""
+def can_edit(session, note):
+    """能不能改文字、刪除：自己寫的，或管理員以上。"""
+    return note["created_by"] == session.user_id or session.can("settings")
+
+
+def update_note(conn, session, note_id, category=None, assignee_id=..., now=None, content=None):
+    """改分類、負責人（任何人；assignee_id=None 表示改成不指定，不傳表示不變）或文字（v1.1.10，限本人或管理員以上）。"""
     require(session, "handover")
     now = now or clock.now()
     n = _open_note(conn, note_id)
     new = {"category": n["category"] if category is None else _category(category),
            "assignee_id": n["assignee_id"] if assignee_id is ... else _assignee(conn, assignee_id)}
+    if content is not None:
+        if not can_edit(session, n):
+            raise PermissionDenied("只能修改自己寫的交接事項（管理員以上可修改全部）")
+        if n["done_at"]:
+            raise ValidationError("這筆已經完成了，要修改請先取消「完成」")
+    new["content"] = n["content"] if content is None else _content(content)
     before = {k: n[k] for k in new}
     if new == before:
         return False
     with transaction(conn):
-        conn.execute("UPDATE handover_notes SET category = ?, assignee_id = ? WHERE id = ?",
-                     (new["category"], new["assignee_id"], note_id))
-        audit.log(conn, session.user_id, "handover.update", "handover", note_id, before=before, after=new, now=now)
+        conn.execute("UPDATE handover_notes SET category = ?, assignee_id = ?, content = ? WHERE id = ?",
+                     (new["category"], new["assignee_id"], new["content"], note_id))
+        audit.log(conn, session.user_id, "handover.update", "handover", note_id, before={k: before[k] for k in new if new[k] != before[k]},
+                  after={k: v for k, v in new.items() if v != before[k]}, now=now)
     return True
 
 
@@ -102,7 +119,7 @@ def delete_note(conn, session, note_id, now=None):
     require(session, "handover")
     now = now or clock.now()
     n = _open_note(conn, note_id)
-    if n["created_by"] != session.user_id and not session.can("settings"):
+    if not can_edit(session, n):
         raise PermissionDenied("只能刪除自己寫的交接事項（管理員以上可刪除全部）")
     with transaction(conn):
         conn.execute("UPDATE handover_notes SET deleted_at = ?, deleted_by = ? WHERE id = ?",

@@ -963,7 +963,7 @@ class CalendarPage(QWidget):
 
     def preview_text(self, pv):
         if pv["reasons"]:
-            return "✕ 不能放這裡\n" + pv["reasons"][0]
+            return "✕ 不能放這裡\n" + pv["reasons"][0].split("：")[0]      # 細節放開後的視窗會列出
         t = pv["target"]
         d = date.fromisoformat(t["lesson_date"])
         room = self.conn.execute("SELECT name FROM rooms WHERE id = ?", (t["room_id"],)).fetchone()
@@ -1070,7 +1070,7 @@ class CalendarPage(QWidget):
         return t
 
     def move_lesson(self, lesson_id, target):
-        from scs.errors import SCSError
+        from scs.errors import ConflictError, SCSError
         from ui import alerts
         from ui.notify_dialog import NotifyDialog
         les = self.conn.execute("SELECT * FROM lessons WHERE id = ?", (lesson_id,)).fetchone()
@@ -1081,7 +1081,7 @@ class CalendarPage(QWidget):
         pv = lessons.preview_move(self.conn, lesson_id, target["lesson_date"], target["start_time"],
                                   target["room_id"], target["teacher_id"], keep_room=self.keep_room())
         if pv["reasons"]:
-            alerts.error(self, "；".join(pv["reasons"]), "不能調到這裡")
+            alerts.error(self, ConflictError(pv["reasons"]), "不能調到這裡")
             return
         target = pv["target"]
         note = f"\n※ {pv['note']}" if pv["note"] else ""

@@ -145,6 +145,11 @@ class MainWindow(QMainWindow):
         self.who.setObjectName("who")
         self.who.setWordWrap(True)
         sv.addWidget(self.who)
+        me = QPushButton("我的帳號")
+        me.setObjectName("account")
+        me.setToolTip("修改自己的顯示名稱、密碼")
+        me.clicked.connect(self.edit_account)
+        sv.addWidget(me)
         shift = QPushButton("⇄  交班（換人登入）")
         shift.setObjectName("shift")
         shift.setToolTip("不用關掉程式：下一位同事直接輸入自己的帳號密碼接手")
@@ -262,7 +267,20 @@ class MainWindow(QMainWindow):
         self.pages = LazyPages(self.stack, entries, self._page_built)
         for name in self.pages.names:
             self.nav.addItem(name)
+        self.show_who()
+
+    def show_who(self):
         self.who.setText(f"{self.session.display_name}\n（{self.session.role_label}）")
+
+    def edit_account(self):
+        """我的帳號（v1.1.10）：自己改顯示名稱、密碼。"""
+        from ui.account_dialog import AccountDialog
+        d = AccountDialog(self.conn, self.session, self)
+        d.exec()
+        if d.session != self.session and d.session.user_id == self.session.user_id:
+            self.session = d.session
+            self.show_who()
+            self.switch(self.stack.currentIndex())       # 目前頁面上的名字也換掉
 
     def _page_built(self, page):
         if hasattr(page, "changed"):

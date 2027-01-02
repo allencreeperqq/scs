@@ -404,16 +404,6 @@ def update_room(conn, session, room_id, name=None, equipment_tags=None, kind=Non
         raise ValidationError(f"{room['name']} 還有未來的租借，不能改回一般教室")
     before = {k: room[k] for k in new}
     diff = {k: v for k, v in new.items() if before[k] != v}
-    if "equipment_tags" in diff:            # 拿掉的設備，之後還有課要用就不能拿掉
-        tags = set(new["equipment_tags"].split(","))
-        used = {r[0]: r[1] for r in conn.execute(
-            "SELECT i.required_tag, COUNT(*) FROM lessons l JOIN enrollments e ON e.id = l.enrollment_id "
-            "JOIN course_types c ON c.id = e.course_type_id JOIN instruments i ON i.id = c.instrument_id "
-            "WHERE l.room_id = ? AND l.status = 'scheduled' AND l.lesson_date >= ? AND i.required_tag IS NOT NULL "
-            "GROUP BY i.required_tag", (room_id, now.date().isoformat())) if r[0] not in tags}
-        if used:
-            raise ValidationError("；".join(f"{room['name']} 之後還有 {n} 堂課需要「{EQUIPMENT.get(t, t)}」，不能取消勾選"
-                                            for t, n in used.items()))
     if not diff:
         return False
     with transaction(conn):

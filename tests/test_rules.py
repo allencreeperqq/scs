@@ -58,13 +58,13 @@ class TestScheduling(Base):
         self.assertIn("陳老師", text)
         self.assertIn("A 教室", text)
 
-    def test_piano_needs_piano_room(self):
+    def test_equipment_does_not_limit_rooms(self):
+        """v1.1.10：設備標籤只是說明，不限制排課；有相關設備的教室排在前面當預設。"""
         e = people.create_enrollment(self.conn, self.staff, self.student, self.piano1, self.teacher, now=T0)
         payments.create_payment(self.conn, self.staff, e, 1, now=T0)
-        with self.assertRaises(ConflictError):
-            lessons.schedule_lesson(self.conn, self.staff, e, D, "16:30", self.room_a, now=T0)
-        self.assertEqual([r["id"] for r in lessons.available_rooms(self.conn, e, D, "16:30")], [self.room_p])
-        lessons.schedule_lesson(self.conn, self.staff, e, D, "16:30", self.room_p, now=T0)
+        self.assertEqual([r["id"] for r in lessons.available_rooms(self.conn, e, D, "16:30")],
+                         [self.room_p, self.room_a])
+        lessons.schedule_lesson(self.conn, self.staff, e, D, "16:30", self.room_a, now=T0)
 
     def test_cannot_schedule_more_than_paid_or_after_expiry(self):
         lessons.schedule_weekly(self.conn, self.staff, self.enr, "2026-12-02", "10:30", self.room_a, 4, now=T0)

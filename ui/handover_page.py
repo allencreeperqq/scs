@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel
 
 from scs.services import handover
 from ui import alerts
-from ui.util import clear_layout
+from ui.util import Dialog, clear_layout
 
 
 def category_combo(current="other"):
@@ -38,6 +38,26 @@ def category_pill(category):
     lab = QLabel(handover.CATEGORY_LABELS.get(category, "其他"))
     lab.setStyleSheet(f"background:{color};color:white;border-radius:9px;padding:2px 10px;font-weight:bold;")
     return lab
+
+
+class EditDialog(Dialog):
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("修改事項")
+        self.setMinimumWidth(480)
+        v = QVBoxLayout(self)
+        self.editor = QPlainTextEdit(text)
+        self.editor.setMinimumHeight(140)
+        v.addWidget(self.editor)
+        row = QHBoxLayout()
+        row.addStretch()
+        c, ok = QPushButton("取消"), QPushButton("儲存")
+        ok.setProperty("kind", "primary")
+        c.clicked.connect(self.reject)
+        ok.clicked.connect(self.accept)
+        row.addWidget(c)
+        row.addWidget(ok)
+        v.addLayout(row)
 
 
 class HandoverPage(QWidget):
@@ -121,6 +141,15 @@ class HandoverPage(QWidget):
         self.only_mine = on
         QTimer.singleShot(0, self.refresh)
 
+    def reload_assignees(self):
+        """有人改名、新增或停用帳號時，上方「交給」的名單跟著更新；已經選好的人不變。"""
+        c, chosen = self.new_assignee, self.new_assignee.currentData()
+        c.clear()
+        fresh = assignee_combo(self.conn, chosen)
+        for i in range(fresh.count()):
+            c.addItem(fresh.itemText(i), fresh.itemData(i))
+        c.setCurrentIndex(fresh.currentIndex())
+
     # ----- 清單 -----
     def refresh(self):
         try:
@@ -128,6 +157,7 @@ class HandoverPage(QWidget):
         except sqlite3.ProgrammingError:          # 資料庫已關閉（程式結束中），延後的重新整理晚到一步
             return
         self.build_filters(all_notes)
+        self.reload_assignees()
         clear_layout(self.list_lay)
         s = self.get_session()
         notes = [n for n in all_notes
@@ -176,7 +206,11 @@ class HandoverPage(QWidget):
             who_c.activated.connect(
                 lambda _i, nid=n["id"], w=who_c: self.change_note(nid, assignee_id=w.currentData()))
             top.addWidget(who_c)
-        if n["created_by"] == s.user_id or s.can("settings"):
+        if handover.can_edit(s, n):
+            if not done:
+                e = QPushButton("修改")
+                e.clicked.connect(lambda _=False, nid=n["id"], t=n["content"]: self.edit(nid, t))
+                top.addWidget(e)
             d = QPushButton("刪除")
             d.clicked.connect(lambda _=False, nid=n["id"]: self.delete(nid))
             top.addWidget(d)
@@ -201,6 +235,16 @@ class HandoverPage(QWidget):
         if alerts.run(self, handover.update_note, self.conn, self.get_session(), note_id, **changes)[0]:
             QTimer.singleShot(0, self.refresh)
             self.changed.emit()
+
+    def edit(self, note_id, text):
+        """直接改文字；沒存成功（例如清空了）時視窗留著，打好的字不會不見。"""
+        d = EditDialog(text, self)
+        while d.exec() == EditDialog.Accepted:
+            if alerts.run(self, handover.update_note, self.conn, self.get_session(), note_id,
+                          content=d.editor.toPlainText(), success="已修改")[0]:
+                self.refresh()
+                self.changed.emit()
+                return
 
     def toggle(self, note_id, done):
         alerts.run(self, handover.set_done, self.conn, self.get_session(), note_id, done)

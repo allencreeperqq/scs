@@ -1,5 +1,5 @@
 """登入、角色與權限。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 from . import audit, clock
@@ -219,8 +219,39 @@ def reset_staff_password(conn, session, user_id, new_password, own_password, now
                   summary=f"重設職員密碼：{row['display_name']}", now=now)
 
 
+MAX_NAME_LEN = 20
+
+
+def change_own_name(conn, session, new_name, now=None):
+    """修改自己的顯示名稱（v1.1.10，任何帳號；登入帳號不變）。回傳換好名稱的 Session。
+
+    名稱會出現在簽到、交接與月報上，所以不能和別人重複，每次修改都列入月報。
+    """
+    if session is None:
+        raise AuthError("請先登入")
+    name = " ".join((new_name or "").split())
+    if not name:
+        raise ValidationError("顯示名稱不可空白")
+    if len(name) > MAX_NAME_LEN:
+        raise ValidationError(f"顯示名稱最多 {MAX_NAME_LEN} 個字")
+    old = conn.execute("SELECT display_name FROM users WHERE id = ?", (session.user_id,)).fetchone()["display_name"]
+    if name == old:
+        raise ValidationError("名稱沒有改變")
+    if conn.execute("SELECT 1 FROM users WHERE display_name = ? COLLATE NOCASE AND id != ?",
+                    (name, session.user_id)).fetchone():
+        raise ValidationError(f"已經有其他帳號叫「{name}」，請換一個名稱，避免紀錄分不清是誰")
+    with transaction(conn):
+        conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (name, session.user_id))
+        audit.log(conn, session.user_id, "user.rename", "user", session.user_id, before={"display_name": old},
+                  after={"display_name": name}, summary=f"修改顯示名稱：{old} → {name}", now=now)
+    return replace(session, display_name=name)
+
+
 def change_password(conn, session, old_password, new_password, now=None):
+    """修改自己的密碼（任何帳號），要先輸入目前的密碼。"""
     reauthenticate(conn, session, old_password)
+    if new_password == old_password:
+        raise ValidationError("新密碼和目前的密碼一樣，請換一個")
     pw = hash_password(new_password)
     with transaction(conn):
         conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pw, session.user_id))

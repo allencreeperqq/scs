@@ -58,10 +58,10 @@ QListWidget#nav::item:hover { background: {side_hover}; }
 QListWidget#nav::item:selected { background: {accent}; color: white; font-weight: bold; }
 QLabel#who { color: {side_text}; padding: 10px 14px; }
 QLabel#progress { color: {progress}; padding: 6px 14px; }
-QPushButton#logout, QPushButton#shift { background: {side_button}; color: {side_text}; border: none; padding: 10px;
+QPushButton#logout, QPushButton#shift, QPushButton#account { background: {side_button}; color: {side_text}; border: none; padding: 10px;
     margin: 0 10px 6px 10px; border-radius: 10px; }
 QPushButton#logout { margin-bottom: 12px; }
-QPushButton#logout:hover, QPushButton#shift:hover { background: {accent}; color: white; }
+QPushButton#logout:hover, QPushButton#shift:hover, QPushButton#account:hover { background: {accent}; color: white; }
 QPushButton { padding: 6px 16px; border-radius: 9px; border: 1px solid {border}; background: {button}; }
 QPushButton:hover { background: {hover}; border-color: {accent}; }
 QPushButton:pressed { background: {border}; }

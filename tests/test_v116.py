@@ -33,14 +33,14 @@ class TestCourses(Base):
         self.assertEqual(people.course_code("沒有簡寫的課", 1), "")
         self.assertEqual(people.course_label(self.conn, self.guitar1), "電吉他1級 EG1")
 
-    def test_drums_need_drum_room(self):
+    def test_drums_prefer_drum_room_but_any_room_works(self):      # v1.1.10：設備不再限制排課
         drum1 = self.course("爵士鼓", 1)
         t = people.create_teacher(self.conn, self.admin, "鼓老師", [drum1], now=T0)
         enr = people.create_enrollment(self.conn, self.staff, self.student, drum1, t, now=T0)
         payments.create_payment(self.conn, self.staff, enr, 1, 3200, now=T0)
-        with self.assertRaises(ConflictError):
-            lessons.schedule_lesson(self.conn, self.staff, enr, "2026-12-03", "10:30", self.room_a, now=T0)
-        people.update_room(self.conn, self.admin, self.room_a, equipment_tags="amp, Drum", now=T0)
+        people.update_room(self.conn, self.admin, self.room_p, equipment_tags="piano, Drum", now=T0)
+        self.assertEqual([r["id"] for r in lessons.available_rooms(self.conn, enr, "2026-12-03", "10:30")],
+                         [self.room_p, self.room_a])
         lessons.schedule_lesson(self.conn, self.staff, enr, "2026-12-03", "10:30", self.room_a, now=T0)
 
     def test_migrate_v7_adds_courses_and_student_columns(self):
@@ -114,12 +114,11 @@ class TestRooms(Base):
         with self.assertRaises(PermissionDenied):
             people.update_room(self.conn, self.staff, self.room_a, name="職員改的", now=T0)
 
-    def test_cannot_remove_equipment_still_needed(self):
+    def test_equipment_can_change_even_with_lessons(self):      # v1.1.10：設備不再綁定上課
         e = people.create_enrollment(self.conn, self.staff, self.student, self.piano1, self.teacher, now=T0)
         payments.create_payment(self.conn, self.staff, e, 1, 3200, now=T0)
         lessons.schedule_lesson(self.conn, self.staff, e, "2026-12-03", "10:30", self.room_p, now=T0)
-        with self.assertRaisesRegex(ValidationError, "鋼琴"):
-            people.update_room(self.conn, self.admin, self.room_p, equipment_tags="", now=T0)
+        self.assertTrue(people.update_room(self.conn, self.admin, self.room_p, equipment_tags="", now=T0))
         people.update_room(self.conn, self.admin, self.room_p, equipment_tags="piano,amp", now=T0)
 
     def test_delete_room_rules_and_restore(self):

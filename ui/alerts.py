@@ -116,7 +116,9 @@ def notice(parent, title, message, detail=None, red=False):
 
 
 def error(parent, message, title="無法完成"):
-    d = _LevelDialog(parent, "error", title, str(message))
+    reasons = getattr(message, "reasons", None) or []         # 不能排課的原因有好幾個時，一行一個
+    d = _LevelDialog(parent, "error", title,
+                     "\n".join(f"・{r}" for r in reasons) if len(reasons) > 1 else str(message))
     d.buttons.setStandardButtons(QDialogButtonBox.Ok)
     d.buttons.button(QDialogButtonBox.Ok).setText("知道了")
     d.finish()
